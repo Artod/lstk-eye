@@ -59,6 +59,7 @@ class Cv2Camera(FrameSource):
         self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
         self._cap.set(cv2.CAP_PROP_FPS, fps)
         self._cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        self._fps_actual = self._cap.get(cv2.CAP_PROP_FPS)
         ok, frame = self._cap.read()
         if not ok or frame is None:
             self._cap.release()
@@ -70,7 +71,10 @@ class Cv2Camera(FrameSource):
         self.frames = 0
         self._thread = threading.Thread(target=self._run, name="arm-camera", daemon=True)
         self._thread.start()
-        log.info("arm camera %d up: %dx%d", index, frame.shape[1], frame.shape[0])
+        log.info(
+            "arm camera %d up: %dx%d @ %.0f fps (requested %d)",
+            index, frame.shape[1], frame.shape[0], self._fps_actual, fps,
+        )
 
     def _run(self) -> None:
         while not self._stop.is_set():

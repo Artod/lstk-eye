@@ -56,17 +56,28 @@ class MockPersonDetector(PersonDetector):
 
 
 class YoloPersonDetector(PersonDetector):
-    def __init__(self, model: str = "yolo11n.pt", imgsz: int = 480, conf: float = 0.4):
+    def __init__(
+        self, model: str = "yolo11n.pt", imgsz: int = 480, conf: float = 0.4, device: str = "auto"
+    ):
         from ultralytics import YOLO
 
         self._model = YOLO(model)
         self._imgsz = imgsz
+        if device == "auto":
+            try:
+                import torch
+
+                device = "mps" if torch.backends.mps.is_available() else "cpu"
+            except Exception:
+                device = "cpu"
+        self._device = device
         self._conf = conf
         # Warm up: the first call compiles/loads and would stall the loop.
         self._model.predict(
-            np.zeros((imgsz, imgsz, 3), dtype=np.uint8), imgsz=imgsz, classes=[0], verbose=False
+            np.zeros((imgsz, imgsz, 3), dtype=np.uint8), imgsz=imgsz, classes=[0], verbose=False,
+            device=self._device,
         )
-        log.info("person detector %s ready (imgsz=%d)", model, imgsz)
+        log.info("person detector %s ready (imgsz=%d, device=%s)", model, imgsz, self._device)
 
     def detect(self, frame_bgr: np.ndarray) -> list[Detection]:
         h, w = frame_bgr.shape[:2]
@@ -74,7 +85,7 @@ class YoloPersonDetector(PersonDetector):
         # across frames - lock-on survives a second person walking through.
         results = self._model.track(
             frame_bgr, imgsz=self._imgsz, conf=self._conf, classes=[0],
-            persist=True, verbose=False, tracker="bytetrack.yaml",
+            persist=True, verbose=False, tracker="bytetrack.yaml", device=self._device,
         )
         out: list[Detection] = []
         if not results:

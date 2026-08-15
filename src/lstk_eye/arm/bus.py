@@ -31,6 +31,7 @@ _ADDR_PRESENT_POSITION = 56
 _ADDR_PRESENT_VOLTAGE = 62
 _ADDR_PRESENT_TEMPERATURE = 63
 _ADDR_P_COEFFICIENT = 21
+_ADDR_D_COEFFICIENT = 22
 
 
 class JointCalibration:
@@ -218,13 +219,17 @@ class FeetechArm(ArmBus):
         for c in self._cal.values():
             self._ph.write1ByteTxRx(self._port, c.id, _ADDR_TORQUE_ENABLE, 1 if enabled else 0)
 
-    def configure(self, acceleration: int = 40, p_coefficient: int = 16) -> None:
-        """Smooth motion profile: a moderate acceleration ramp and a softer
-        P gain (default 32 is twitchy) so 30 Hz goal updates glide instead
-        of stepping."""
+    def configure(
+        self, acceleration: int = 254, p_coefficient: int = 16, d_coefficient: int = 32
+    ) -> None:
+        """Servo-side loop tuning. P=16/D=32 are the values lerobot uses for
+        the SO-101 follower: a hotter P hunts on a heavy wrist load; D damps
+        it. Acceleration is left high - smoothness comes from the trajectory
+        generator feeding the goals, not from throttling the servo."""
         for c in self._cal.values():
             self._ph.write1ByteTxRx(self._port, c.id, _ADDR_ACCELERATION, acceleration)
             self._ph.write1ByteTxRx(self._port, c.id, _ADDR_P_COEFFICIENT, p_coefficient)
+            self._ph.write1ByteTxRx(self._port, c.id, _ADDR_D_COEFFICIENT, d_coefficient)
 
     def health(self) -> dict[str, dict[str, float]]:
         out = {}

@@ -160,15 +160,18 @@ class ArmConfig(BaseModel):
     # Goals are absolute: measured joint angle + gain * angular error seen
     # in the frame (see arm/aim.py). gain < 1 damps FOV/latency mismatch;
     # max_step_deg bounds a single command; the deadband stops hunting.
-    gain: float = 0.75
-    max_step_deg: float = 20.0
-    deadband_deg: float = 1.5
+    gain: float = 0.9
+    max_step_deg: float = 25.0
+    deadband_deg: float = 1.2
+    # Inside this many degrees of the target the step is eased (snap fast
+    # from afar, land softly).
+    ease_deg: float = 4.0
     # The frame was exposed this long before the loop sees it: the joint
     # pose it is paired with is looked up that far back in time.
-    camera_latency_s: float = 0.10
-    # A new goal is issued only when the joints have (nearly) stopped: a
-    # frame taken mid-swing is blurred and its pose pairing is uncertain.
-    settle_deg_per_tick: float = 1.0
+    camera_latency_s: float = 0.08
+    # Above this joint speed (deg per loop tick) frames are too smeared to
+    # trust; commands are held until the swing slows. 0 = never hold.
+    settle_deg_per_tick: float = 10.0
     # Soft travel limits around the startup pose (degrees each way).
     pan_range_deg: float = 80.0
     tilt_range_deg: float = 45.0
@@ -184,6 +187,21 @@ class ArmConfig(BaseModel):
     # Seconds for the glide between stances.
     stance_s: float = 1.8
     detector: Literal["yolo", "mock"] = "yolo"
+    detector_device: str = "auto"  # auto = mps on Apple silicon, else cpu
+    servo_acceleration: int = 254  # Feetech ACC register (x100 steps/s^2)
+    servo_p: int = 16
+    servo_d: int = 32
+    # Trajectory generator between the current command and the desired aim:
+    # velocity/acceleration limits (deg/s, deg/s^2) shape every move into a
+    # smooth ramp - fast from afar, gentle on arrival, never a reversal on
+    # detector jitter.
+    traj_v_max: float = 240.0
+    traj_a_max: float = 900.0
+    # Lead compensation: aim where the target will be after this long
+    # (camera + servo latency), from its estimated angular velocity. Off by
+    # default: in closed-loop simulation the estimate added wobble without
+    # reducing lag behind a walking person; kept as a knob to try live.
+    lead_s: float = 0.0
     detector_model: str = "yolo11n.pt"
     detector_imgsz: int = 480
     detector_conf: float = 0.4

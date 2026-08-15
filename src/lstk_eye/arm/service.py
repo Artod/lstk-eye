@@ -18,7 +18,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from lstk_eye.arm.aim import AimConfig, AimController
+from lstk_eye.arm.aim import AimConfig, AimController, Lead, Trajectory
 from lstk_eye.arm.bus import ArmBus, glide
 from lstk_eye.arm.camera import FrameSource
 from lstk_eye.arm.targets import Target, TargetSource
@@ -65,6 +65,9 @@ class ArmService:
         # Measured (pan, tilt) history for pairing a frame with the pose the
         # arm had when the frame was exposed.
         self._pose_hist: deque[tuple[float, float, float]] = deque(maxlen=64)
+        self._t_detect = self._t_frame_age = self._t_io = self._t_cmd = 0.0
+        self._t_loop = 0.0
+        self._t_report = 0.0
         self._measured: tuple[float, float] | None = None
         self._prev_measured: tuple[float, float] | None = None
 
@@ -87,6 +90,7 @@ class ArmService:
         tilt_lim = _cone(tilt0, cfg.tilt_range_deg, bus.limits(cfg.tilt_joint))
         self._aim = AimController(
             AimConfig(
+            ease_deg=cfg.ease_deg,
                 hfov_deg=cfg.hfov_deg, vfov_deg=cfg.vfov_deg, gain=cfg.gain,
                 max_step_deg=cfg.max_step_deg, deadband_deg=cfg.deadband_deg,
                 pan_sign=cfg.pan_sign, tilt_sign=cfg.tilt_sign,
@@ -94,6 +98,11 @@ class ArmService:
             ),
             pan0, tilt0,
         )
+        self._traj_pan = Trajectory(pan0, cfg.traj_v_max, cfg.traj_a_max)
+        self._traj_tilt = Trajectory(tilt0, cfg.traj_v_max, cfg.traj_a_max)
+        self._lead_pan = Lead()
+        self._lead_tilt = Lead()
+        self._written: tuple[float, float] | None = None
         bus.set_torque(True)
         bus.write_goals(dict(start))
         log.info(
@@ -158,6 +167,11 @@ class ArmService:
             self._bus.write_goals(dict(goal))
             self._aim.pan = goal.get(self._cfg.pan_joint, self._aim.pan)
             self._aim.tilt = goal.get(self._cfg.tilt_joint, self._aim.tilt)
+            self._traj_pan.reset(self._aim.pan)
+            self._traj_tilt.reset(self._aim.tilt)
+            self._lead_pan.reset()
+            self._lead_tilt.reset()
+            self._written = None
             self._stance_len = 0.0
             return
         self._stance_t0 = time.monotonic()
@@ -175,6 +189,9 @@ class ArmService:
         self._bus.write_goals(goals)
         self._aim.pan = goals.get(self._cfg.pan_joint, self._aim.pan)
         self._aim.tilt = goals.get(self._cfg.tilt_joint, self._aim.tilt)
+        self._traj_pan.reset(self._aim.pan)
+        self._traj_tilt.reset(self._aim.tilt)
+        self._written = None
         if k >= 1.0:
             self._stance_len = 0.0
             return False
@@ -266,19 +283,27 @@ class ArmService:
         # that error was measured from the previous camera pose.
         fresh = ts != self._last_frame_ts
         target: Target | None = self._last_target if source is not None else None
+        t_det0 = time.perf_counter()
         if source is not None and fresh:
             target = source.target(frame)
+        self._t_detect = (time.perf_counter() - t_det0) * 1000 if fresh else 0.0
         self._last_frame_ts = ts
+        self._t_frame_age = (now - ts) * 1000
 
+        t_io0 = time.perf_counter()
         if source is not None:
             self._sample_pose(now)
 
+        self._t_cmd = 0.0
         if target is not None and fresh:
             self._last_target_ts = now
             if self._settled():
                 m_pan, m_tilt = self._pose_at(ts - self._cfg.camera_latency_s)
-                pan, tilt = self._aim.aim_from(m_pan, m_tilt, target.x, target.y)
-                self._bus.write_goals({self._cfg.pan_joint: pan, self._cfg.tilt_joint: tilt})
+                tx, ty = self._with_lead(m_pan, m_tilt, target.x, target.y, ts)
+                # Desired aim; the trajectory generator below carries the
+                # servo there smoothly.
+                self._aim.aim_from(m_pan, m_tilt, tx, ty)
+                self._t_cmd = 1.0
         elif target is not None:
             pass  # holding the last decision until the camera refreshes
         elif (
@@ -294,14 +319,67 @@ class ArmService:
             )
             self._bus.write_goals({self._cfg.pan_joint: pan, self._cfg.tilt_joint: tilt})
 
+        if source is not None and self._stance_len == 0.0:
+            self._follow(now)
+        self._t_io = (time.perf_counter() - t_io0) * 1000
+
         with self._lock:
             self._last_target = target
             if self._last_tick:
                 self._fps = 0.9 * self._fps + 0.1 * (1.0 / max(now - self._last_tick, 1e-3))
+                self._t_loop = (now - self._last_tick) * 1000
             self._last_tick = now
+            if source is not None and now - self._t_report > 5.0:
+                self._t_report = now
+                log.info(
+                    "arm loop: %.1f Hz  frame_age %.0f ms  detect %.1f ms  serial %.1f ms",
+                    self._fps, self._t_frame_age, self._t_detect, self._t_io,
+                )
             self._error = ""
             self._refresh_overlay(frame, target, source.status() if source else "idle")
         return target
+
+    def _with_lead(
+        self, m_pan: float, m_tilt: float, tx: float, ty: float, ts: float
+    ) -> tuple[float, float]:
+        """Shift the target by its estimated motion over the pipeline
+        latency, so a moving person is met rather than chased."""
+        cfg = self._cfg
+        if cfg.lead_s <= 0:
+            return tx, ty
+        # While the arm itself swings, any frame/pose pairing error shows
+        # up as fake target velocity - estimate only from a (nearly) still
+        # camera, and forget the estimate otherwise.
+        if self._measured is not None and self._prev_measured is not None and (
+            abs(self._measured[0] - self._prev_measured[0]) > 0.7
+            or abs(self._measured[1] - self._prev_measured[1]) > 0.7
+        ):
+            self._lead_pan.reset()
+            self._lead_tilt.reset()
+            return tx, ty
+        a_pan = m_pan + cfg.pan_sign * (tx - 0.5) * cfg.hfov_deg
+        a_tilt = m_tilt + cfg.tilt_sign * (ty - 0.5) * cfg.vfov_deg
+        v_pan = self._lead_pan.update(a_pan, ts)
+        v_tilt = self._lead_tilt.update(a_tilt, ts)
+        # Cap the lead so a detector glitch cannot fling the aim.
+        v_pan = max(-60.0, min(60.0, v_pan))
+        v_tilt = max(-60.0, min(60.0, v_tilt))
+        tx += cfg.pan_sign * v_pan * cfg.lead_s / cfg.hfov_deg
+        ty += cfg.tilt_sign * v_tilt * cfg.lead_s / cfg.vfov_deg
+        return tx, ty
+
+    def _follow(self, now: float) -> None:
+        """Advance the smooth setpoints toward the desired aim and send them
+        to the servos (only when they actually moved)."""
+        dt = min(max(now - self._last_tick, 0.0), 0.1) if self._last_tick else 0.0
+        pan = self._traj_pan.advance(self._aim.pan, dt)
+        tilt = self._traj_tilt.advance(self._aim.tilt, dt)
+        if self._written is not None and abs(pan - self._written[0]) < 0.05 and abs(
+            tilt - self._written[1]
+        ) < 0.05:
+            return
+        self._bus.write_goals({self._cfg.pan_joint: pan, self._cfg.tilt_joint: tilt})
+        self._written = (pan, tilt)
 
     def _sample_pose(self, now: float) -> None:
         try:
@@ -313,7 +391,7 @@ class ArmService:
         self._pose_hist.append((now, m[0], m[1]))
 
     def _settled(self) -> bool:
-        if self._measured is None or self._prev_measured is None:
+        if self._measured is None or self._prev_measured is None or self._cfg.settle_deg_per_tick <= 0:
             return True
         return (
             abs(self._measured[0] - self._prev_measured[0]) <= self._cfg.settle_deg_per_tick
@@ -346,7 +424,15 @@ class ArmService:
                         ],
                         "pan": round(self._aim.pan, 2),
                         "tilt": round(self._aim.tilt, 2),
+                        "measured": None if self._measured is None else [round(v, 2) for v in self._measured],
                         "gliding": self._stance_len > 0.0,
+                        "ms": {
+                            "frame_age": round(self._t_frame_age, 1),
+                            "detect": round(self._t_detect, 1),
+                            "serial": round(self._t_io, 1),
+                            "loop": round(self._t_loop, 1),
+                        },
+                        "cmd": bool(self._t_cmd),
                     }
                 )
                 + "\n"

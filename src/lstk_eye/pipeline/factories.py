@@ -91,7 +91,9 @@ def create_person_detector(cfg: AppConfig):
             "ultralytics is not installed (needed for arm.detector=yolo)",
             install_hint='pip install "lstk-eye[seg]"',
         ) from e
-    return YoloPersonDetector(cfg.arm.detector_model, cfg.arm.detector_imgsz, cfg.arm.detector_conf)
+    return YoloPersonDetector(
+        cfg.arm.detector_model, cfg.arm.detector_imgsz, cfg.arm.detector_conf, cfg.arm.detector_device
+    )
 
 
 def create_arm_service(cfg: AppConfig):
@@ -112,7 +114,7 @@ def create_arm_service(cfg: AppConfig):
         from lstk_eye.arm.camera import Cv2Camera
 
         bus = FeetechArm(cfg.arm.port, cfg.arm.calibration_path, cfg.arm.baudrate)
-        bus.configure()
+        bus.configure(cfg.arm.servo_acceleration, cfg.arm.servo_p, cfg.arm.servo_d)
         camera = Cv2Camera(
             cfg.arm.camera_index, cfg.arm.camera_width, cfg.arm.camera_height, cfg.arm.camera_fps
         )

@@ -243,7 +243,7 @@ def _wiggle(bus, cfg) -> None:
     from lstk_eye.arm.camera import Cv2Camera
 
     cam = Cv2Camera(cfg.arm.camera_index, cfg.arm.camera_width, cfg.arm.camera_height)
-    bus.configure()
+    bus.configure(cfg.arm.servo_acceleration, cfg.arm.servo_p, cfg.arm.servo_d)
     bus.set_torque(True)
     start = bus.read_positions()
     bus.write_goals(dict(start))

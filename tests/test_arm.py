@@ -421,15 +421,22 @@ def test_service_servoes_toward_the_detected_person():
     svc.set_source(PersonTargetSource(det, hold_s=0.0))
     cam.push(_frame())
 
-    target = svc.tick()
+    # The trajectory generator moves the servo setpoint at loop rate, so
+    # drive a few ticks with explicit timestamps.
+    target = svc.tick(now=100.0)
     assert target is not None and target.label == "person"
-    goals = bus.writes[-1]
-    assert set(goals) == {"shoulder_pan", "wrist_flex"}
-    assert goals["shoulder_pan"] > 0, "the target is to the right: pan must follow"
-    assert goals["wrist_flex"] == pytest.approx(0.0), "vertically centered: deadband"
     st = svc.status()
     assert st.tracking and st.source == "person" and st.detail == "1 person"
-    assert st.pan == pytest.approx(goals["shoulder_pan"])
+    assert st.pan > 0, "the target is to the right: the desired pan must follow"
+    pans = []
+    for i in range(1, 12):
+        cam.push(_frame())
+        svc.tick(now=100.0 + i / 30)
+        pans.append(bus.writes[-1]["shoulder_pan"])
+    assert set(bus.writes[-1]) == {"shoulder_pan", "wrist_flex"}
+    assert pans[-1] > 0, "the setpoint moved toward the target"
+    assert all(b >= a for a, b in zip(pans, pans[1:], strict=False)), pans
+    assert bus.writes[-1]["wrist_flex"] == pytest.approx(0.0), "vertically centered: deadband"
 
 
 def test_service_skips_the_source_on_an_unchanged_frame():

@@ -12,6 +12,7 @@ a deadband stops hunting on detector jitter; soft limits keep the arm inside
 a cone around its rest pose.
 """
 
+import math
 from dataclasses import dataclass
 
 
@@ -26,6 +27,7 @@ class AimConfig:
     tilt_sign: float
     pan_limits: tuple[float, float]  # absolute degrees
     tilt_limits: tuple[float, float]
+    ease_deg: float = 0.0  # errors below this get a softened step
 
 
 class AimController:
@@ -71,7 +73,11 @@ class AimController:
     ) -> float:
         if abs(err_deg) < self.cfg.deadband_deg:
             return keep  # on target: leave the current goal alone
-        delta = sign * self.cfg.gain * err_deg
+        gain = self.cfg.gain
+        if self.cfg.ease_deg > 0 and abs(err_deg) < self.cfg.ease_deg:
+            # Soft landing: the last few degrees close at half rate.
+            gain *= 0.5
+        delta = sign * gain * err_deg
         delta = max(-self.cfg.max_step_deg, min(self.cfg.max_step_deg, delta))
         return min(max(measured + delta, limits[0]), limits[1])
 
@@ -81,3 +87,68 @@ class AimController:
         if abs(goal - current) <= step:
             return goal
         return current + step * (1 if goal > current else -1)
+
+
+class Trajectory:
+    """One-axis velocity/acceleration-limited setpoint follower.
+
+    Feed it a desired position every tick; it advances a smooth setpoint
+    toward it - accelerating up to v_max, decelerating so it arrives at the
+    target without overshoot (the classic sqrt(2 a d) stopping profile).
+    Because velocity is continuous, a noisy target never turns into
+    start-stop twitching at the servo.
+    """
+
+    def __init__(self, pos: float, v_max: float, a_max: float):
+        self.pos = pos
+        self.vel = 0.0
+        self.v_max = v_max
+        self.a_max = a_max
+
+    def reset(self, pos: float) -> None:
+        self.pos = pos
+        self.vel = 0.0
+
+    def advance(self, target: float, dt: float) -> float:
+        d = target - self.pos
+        if dt <= 0:
+            return self.pos
+        # Speed we may still have and stop exactly at the target.
+        v_stop = math.sqrt(2.0 * self.a_max * abs(d)) if self.a_max > 0 else self.v_max
+        v_des = math.copysign(min(self.v_max, v_stop), d)
+        dv = self.a_max * dt
+        self.vel = min(max(v_des, self.vel - dv), self.vel + dv)
+        step = self.vel * dt
+        if abs(step) >= abs(d):
+            self.pos = target
+            self.vel = 0.0 if abs(d) < 1e-6 else self.vel
+        else:
+            self.pos += step
+        return self.pos
+
+
+class Lead:
+    """Alpha-beta style estimate of a target angle's velocity, used to aim
+    ahead by the pipeline latency."""
+
+    def __init__(self, alpha: float = 0.6):
+        self.alpha = alpha
+        self.angle: float | None = None
+        self.vel = 0.0
+        self.t: float | None = None
+
+    def reset(self) -> None:
+        self.angle = None
+        self.vel = 0.0
+        self.t = None
+
+    def update(self, angle: float, t: float) -> float:
+        """Feed a new absolute target angle at time t; returns velocity."""
+        if self.angle is None or self.t is None or t <= self.t:
+            self.angle, self.t = angle, t
+            self.vel = 0.0
+            return 0.0
+        raw = (angle - self.angle) / (t - self.t)
+        self.vel = self.alpha * raw + (1 - self.alpha) * self.vel
+        self.angle, self.t = angle, t
+        return self.vel
