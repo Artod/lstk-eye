@@ -46,12 +46,15 @@ class PersonTargetSource(TargetSource):
 
     name = "person"
 
-    def __init__(self, detector: PersonDetector, hold_s: float = 0.6):
+    def __init__(self, detector: PersonDetector, hold_s: float = 1.5, smooth: float = 0.5):
         self._det = detector
         self._locked_id: int | None = None
         self._last: Target | None = None
         self._last_seen = 0.0
         self._hold_s = hold_s
+        # EMA on the aim point: detector box jitter must not reach the servo.
+        self._smooth = smooth
+        self._ema: tuple[float, float] | None = None
         self.count = 0
 
     def target(self, frame_bgr: np.ndarray) -> Target | None:
@@ -64,6 +67,7 @@ class PersonTargetSource(TargetSource):
             if self._last is not None and now - self._last_seen < self._hold_s:
                 return self._last
             self._locked_id = None
+            self._ema = None
             return None
         chosen: Detection | None = None
         if self._locked_id is not None:
@@ -71,7 +75,12 @@ class PersonTargetSource(TargetSource):
         if chosen is None:
             chosen = max(dets, key=lambda d: d.area)
             self._locked_id = chosen.track_id
+            self._ema = None  # a new person is a new aim, not a blend of two
         cx, cy = chosen.center
+        if self._ema is not None:
+            a = self._smooth
+            cx, cy = a * cx + (1 - a) * self._ema[0], a * cy + (1 - a) * self._ema[1]
+        self._ema = (cx, cy)
         boxes = tuple((d.x, d.y, d.w, d.h, d is chosen) for d in dets)
         self._last = Target(x=cx, y=cy, label="person", boxes=boxes)
         self._last_seen = now
@@ -79,6 +88,10 @@ class PersonTargetSource(TargetSource):
 
     def status(self) -> str:
         if self.count == 0:
+            # Still holding the last target through a detector dropout: say
+            # so instead of flickering "no one" five times a second.
+            if self._last is not None and time.monotonic() - self._last_seen < self._hold_s:
+                return "holding"
             return "no one"
         return "1 person" if self.count == 1 else f"{self.count} people"
 

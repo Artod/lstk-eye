@@ -157,15 +157,24 @@ class ArmConfig(BaseModel):
     tilt_sign: float = -1.0
     hfov_deg: float = 60.0  # arm camera horizontal field of view
     vfov_deg: float = 46.0
-    gain: float = 0.6  # fraction of the pixel error corrected per loop iteration
-    max_step_deg: float = 8.0  # per-iteration slew limit
-    deadband_deg: float = 0.6
+    # Goals are absolute: measured joint angle + gain * angular error seen
+    # in the frame (see arm/aim.py). gain < 1 damps FOV/latency mismatch;
+    # max_step_deg bounds a single command; the deadband stops hunting.
+    gain: float = 0.75
+    max_step_deg: float = 20.0
+    deadband_deg: float = 1.5
+    # The frame was exposed this long before the loop sees it: the joint
+    # pose it is paired with is looked up that far back in time.
+    camera_latency_s: float = 0.10
+    # A new goal is issued only when the joints have (nearly) stopped: a
+    # frame taken mid-swing is blurred and its pose pairing is uncertain.
+    settle_deg_per_tick: float = 1.0
     # Soft travel limits around the startup pose (degrees each way).
     pan_range_deg: float = 80.0
     tilt_range_deg: float = 45.0
     # Seconds without a target before the arm glides back to its rest pose
-    # (0 disables the return).
-    return_home_s: float = 4.0
+    # (0 disables the return: lost target = hold still where it last looked).
+    return_home_s: float = 0.0
     loop_hz: float = 30.0
     # Recorded stances (degrees per joint). ready = the aiming stance a mode
     # rises into (the aim cone is centered on it); sleep = the parked stance

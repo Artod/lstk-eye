@@ -288,7 +288,7 @@ def test_person_source_holds_the_last_target_through_a_dropout(monkeypatch):
     clock.t += 0.3
     held = src.target(_frame())
     assert held is first, "a blink of occlusion must not drop the aim"
-    assert src.status() == "no one", "the HUD still reports the truth"
+    assert src.status() == "holding", "the HUD says it is riding out a dropout"
 
     clock.t += 1.0
     assert src.target(_frame()) is None

@@ -7,10 +7,13 @@ iteration synchronously - tests drive the loop deterministically without
 threads.
 """
 
+import json
 import logging
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -53,6 +56,17 @@ class ArmService:
         self._thread: threading.Thread | None = None
         self._overlay: bytes | None = None
         self._last_tick = 0.0
+        # Diagnostics: while a source is installed, every overlay frame goes
+        # to an mp4 and every tick to a jsonl - "see it through the arm's
+        # eyes" for tuning sessions.
+        self._rec: cv2.VideoWriter | None = None
+        self._rec_log = None
+        self._rec_t0 = 0.0
+        # Measured (pan, tilt) history for pairing a frame with the pose the
+        # arm had when the frame was exposed.
+        self._pose_hist: deque[tuple[float, float, float]] = deque(maxlen=64)
+        self._measured: tuple[float, float] | None = None
+        self._prev_measured: tuple[float, float] | None = None
 
         # Rest = the ready stance from config, else wherever the arm was
         # pointed at server start. The loop steers pan/tilt within a cone
@@ -97,7 +111,39 @@ class ArmService:
             # A mode starting = rise to the ready stance; a mode ending =
             # park in sleep. Servoing waits until the rise is complete.
             self._begin_stance(self.rest if source is not None else self.sleep)
+            if source is not None:
+                self._rec_start(source.name)
+            else:
+                self._rec_stop()
         log.info("arm target source -> %s", source.name if source else "none")
+
+    def _rec_start(self, name: str) -> None:
+        self._rec_stop()
+        if self._cfg.backend != "feetech":
+            return  # diagnostics recordings are for real hardware only
+        d = Path("runs/arm")
+        d.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        got = self._camera.latest()
+        if got is None:
+            return
+        h, w = got[0].shape[:2]
+        self._rec_path = d / f"{name}_{stamp}.mp4"
+        self._rec = cv2.VideoWriter(
+            str(self._rec_path), cv2.VideoWriter_fourcc(*"mp4v"), 20.0, (w, h)
+        )
+        self._rec_log = open(d / f"{name}_{stamp}.jsonl", "w")  # noqa: SIM115
+        self._rec_t0 = time.monotonic()
+        log.info("arm recording -> %s", self._rec_path)
+
+    def _rec_stop(self) -> None:
+        if self._rec is not None:
+            self._rec.release()
+            self._rec = None
+            log.info("arm recording saved: %s", self._rec_path)
+        if self._rec_log is not None:
+            self._rec_log.close()
+            self._rec_log = None
 
     def _begin_stance(self, goal: dict[str, float]) -> None:
         cur = dict(self._stance_goal)
@@ -169,6 +215,7 @@ class ArmService:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=2.0)
+        self._rec_stop()
         # Park and go limp: a server that exits must not leave the arm
         # frozen mid-air under torque.
         try:
@@ -223,10 +270,15 @@ class ArmService:
             target = source.target(frame)
         self._last_frame_ts = ts
 
+        if source is not None:
+            self._sample_pose(now)
+
         if target is not None and fresh:
-            pan, tilt = self._aim.step(target.x, target.y)
-            self._bus.write_goals({self._cfg.pan_joint: pan, self._cfg.tilt_joint: tilt})
             self._last_target_ts = now
+            if self._settled():
+                m_pan, m_tilt = self._pose_at(ts - self._cfg.camera_latency_s)
+                pan, tilt = self._aim.aim_from(m_pan, m_tilt, target.x, target.y)
+                self._bus.write_goals({self._cfg.pan_joint: pan, self._cfg.tilt_joint: tilt})
         elif target is not None:
             pass  # holding the last decision until the camera refreshes
         elif (
@@ -251,11 +303,54 @@ class ArmService:
             self._refresh_overlay(frame, target, source.status() if source else "idle")
         return target
 
+    def _sample_pose(self, now: float) -> None:
+        try:
+            pos = self._bus.read_positions()
+        except HardwareError:
+            return
+        m = (pos[self._cfg.pan_joint], pos[self._cfg.tilt_joint])
+        self._prev_measured, self._measured = self._measured, m
+        self._pose_hist.append((now, m[0], m[1]))
+
+    def _settled(self) -> bool:
+        if self._measured is None or self._prev_measured is None:
+            return True
+        return (
+            abs(self._measured[0] - self._prev_measured[0]) <= self._cfg.settle_deg_per_tick
+            and abs(self._measured[1] - self._prev_measured[1]) <= self._cfg.settle_deg_per_tick
+        )
+
+    def _pose_at(self, t: float) -> tuple[float, float]:
+        """Measured pose closest to time t (falls back to the last command)."""
+        if not self._pose_hist:
+            return self._aim.pan, self._aim.tilt
+        best = min(self._pose_hist, key=lambda h: abs(h[0] - t))
+        return best[1], best[2]
+
     def _refresh_overlay(self, frame: np.ndarray, target: Target | None, status: str) -> None:
         overlay = _draw_overlay(frame, target, status)
         ok, jpg = cv2.imencode(".jpg", overlay, [cv2.IMWRITE_JPEG_QUALITY, 70])
         if ok:
             self._overlay = jpg.tobytes()
+        if self._rec is not None:
+            self._rec.write(overlay)
+        if self._rec_log is not None:
+            self._rec_log.write(
+                json.dumps(
+                    {
+                        "t": round(time.monotonic() - self._rec_t0, 3),
+                        "status": status,
+                        "target": None if target is None else [round(target.x, 4), round(target.y, 4)],
+                        "boxes": [] if target is None else [
+                            [round(v, 4) for v in b[:4]] + [b[4]] for b in target.boxes
+                        ],
+                        "pan": round(self._aim.pan, 2),
+                        "tilt": round(self._aim.tilt, 2),
+                        "gliding": self._stance_len > 0.0,
+                    }
+                )
+                + "\n"
+            )
 
 
 def _cone(center: float, half_range: float, hard: tuple[float, float]) -> tuple[float, float]:

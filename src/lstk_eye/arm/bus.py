@@ -179,17 +179,28 @@ class FeetechArm(ArmBus):
         c = self._cal[joint]
         return (c.min_deg, c.max_deg)
 
+    _RETRIES = 3  # half-duplex bus: a dropped reply now and then is normal
+
     def read_positions(self) -> dict[str, float]:
-        res = self._reader.txRxPacket()
-        if res != self._scs.COMM_SUCCESS:
-            raise HardwareError("arm position read failed")
-        out = {}
-        for name, c in self._cal.items():
-            if not self._reader.isAvailable(c.id, _ADDR_PRESENT_POSITION, 2):
-                raise HardwareError(f"no position from servo '{name}'")
-            ticks = self._reader.getData(c.id, _ADDR_PRESENT_POSITION, 2)
-            out[name] = c.to_deg(ticks & 0x7FFF)
-        return out
+        last = None
+        for _ in range(self._RETRIES):
+            res = self._reader.txRxPacket()
+            if res == self._scs.COMM_SUCCESS:
+                out = {}
+                ok = True
+                for name, c in self._cal.items():
+                    if not self._reader.isAvailable(c.id, _ADDR_PRESENT_POSITION, 2):
+                        ok = False
+                        last = f"no position from servo '{name}'"
+                        break
+                    ticks = self._reader.getData(c.id, _ADDR_PRESENT_POSITION, 2)
+                    out[name] = c.to_deg(ticks & 0x7FFF)
+                if ok:
+                    return out
+            else:
+                last = f"comm result {res}"
+            time.sleep(0.005)
+        raise HardwareError(f"arm position read failed ({last})")
 
     def write_goals(self, goals: dict[str, float]) -> None:
         writer = self._scs.GroupSyncWrite(self._port, self._ph, _ADDR_GOAL_POSITION, 2)
@@ -197,9 +208,11 @@ class FeetechArm(ArmBus):
             c = self._cal[name]
             ticks = c.to_ticks(deg)
             writer.addParam(c.id, [self._scs.SCS_LOBYTE(ticks), self._scs.SCS_HIBYTE(ticks)])
-        res = writer.txPacket()
-        if res != self._scs.COMM_SUCCESS:
-            raise HardwareError("arm goal write failed")
+        for _ in range(self._RETRIES):
+            if writer.txPacket() == self._scs.COMM_SUCCESS:
+                return
+            time.sleep(0.005)
+        raise HardwareError("arm goal write failed")
 
     def set_torque(self, enabled: bool) -> None:
         for c in self._cal.values():

@@ -210,7 +210,9 @@ def arm_probe(
             ok, frame = cap.read()
             cap.release()
             if ok and frame is not None:
-                typer.echo(f"  index {i}: {frame.shape[1]}x{frame.shape[0]}")
+                snap = Path(f"/tmp/lstk-cam-{i}.jpg")
+                cv2.imwrite(str(snap), frame)
+                typer.echo(f"  index {i}: {frame.shape[1]}x{frame.shape[0]}  snapshot -> {snap}")
     if not cfg.arm.port:
         typer.echo("arm.port not set - skipping servo probe")
         raise typer.Exit(0)

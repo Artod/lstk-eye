@@ -33,3 +33,4 @@ firmware/**/build/
 
 # --- os ---
 .DS_Store
+scripts_serve.command
