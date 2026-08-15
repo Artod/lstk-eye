@@ -315,13 +315,14 @@ class ArmService:
             and self._cfg.return_home_s > 0
             and now - self._last_target_ts > self._cfg.return_home_s
         ):
-            # Target gone for a while: drift back to the ready center. With
-            # no source at all the arm is parked (stance glide) and stays put.
-            pan, tilt = self._aim.toward(
-                self.rest[self._cfg.pan_joint], self.rest[self._cfg.tilt_joint],
-                self._cfg.max_step_deg / 4,
+            # Target gone for a while: drift calmly back to the ready center
+            # (60 deg/s); _follow below carries the servo. With no source at
+            # all the arm is parked (stance glide) and stays put.
+            self._aim.toward(
+                self.rest[self._cfg.pan_joint], self.rest[self._cfg.tilt_joint], 2.0
             )
-            self._bus.write_goals({self._cfg.pan_joint: pan, self._cfg.tilt_joint: tilt})
+            self._locked = False
+            self._lock_streak = 0
 
         if source is not None and self._stance_len == 0.0:
             self._follow(now)

@@ -191,7 +191,7 @@ class ArmConfig(BaseModel):
     tilt_range_deg: float = 45.0
     # Seconds without a target before the arm glides back to its rest pose
     # (0 disables the return: lost target = hold still where it last looked).
-    return_home_s: float = 0.0
+    return_home_s: float = 2.0
     loop_hz: float = 30.0
     # Recorded stances (degrees per joint). ready = the aiming stance a mode
     # rises into (the aim cone is centered on it); sleep = the parked stance
