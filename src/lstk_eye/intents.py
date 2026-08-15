@@ -70,3 +70,27 @@ _LOCATE_STEMS = (
 def is_locate_request(text: str) -> bool:
     """Find-this questions route to the direct-pointing pipeline."""
     return any(w.startswith(_LOCATE_STEMS) for w in _normalize(text))
+
+
+_MAX_MODE_WORDS = 5
+
+
+def matches_phrase(text: str, phrases: list[str] | tuple[str, ...]) -> bool:
+    """Short-utterance phrase match with stem tolerance: every word of a
+    phrase must prefix-match a word of the utterance, in order ("защити"
+    hits "защитить меня", "protect" hits "protection mode"). Utterances
+    longer than five words are questions, not commands."""
+    words = _normalize(text)
+    if not words or len(words) > _MAX_MODE_WORDS:
+        return False
+    for phrase in phrases:
+        pw = _normalize(phrase)
+        if not pw:
+            continue
+        i = 0
+        for w in words:
+            if i < len(pw) and w.startswith(pw[i]):
+                i += 1
+        if i == len(pw):
+            return True
+    return False

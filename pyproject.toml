@@ -34,7 +34,8 @@ dependencies = [
 stt = ["faster-whisper>=1.0"]
 mlx = ["mlx-whisper>=0.4", "numpy<2.5"]
 seg = ["ultralytics>=8.2"]
-full = ["lstk-eye[stt,seg]"]
+arm = ["feetech-servo-sdk>=1.0", "pyserial>=3.5", "lap>=0.5"]  # lap: ultralytics ByteTrack
+full = ["lstk-eye[stt,seg,arm]"]
 
 [dependency-groups]
 dev = [

@@ -26,13 +26,21 @@ import numpy as np
 from lstk_eye.calibration import WindowCalibration
 from lstk_eye.config import AppConfig, CalibrationConfig, save_calibration
 from lstk_eye.display import CHAR_W, CROSSHAIR_R, SceneComposer
-from lstk_eye.errors import ConfigError, LstkError, PipelineError
+from lstk_eye.errors import (
+    ConfigError,
+    DependencyError,
+    HardwareError,
+    LstkError,
+    PipelineError,
+)
 from lstk_eye.intents import (
     is_calibration_request,
     is_locate_request,
     match_intent,
+    matches_phrase,
     normalize_words,
 )
+from lstk_eye.modes import Mode, ModeContext, ModeSpec, default_registry
 from lstk_eye.pipeline import factories
 from lstk_eye.pipeline.fiducial import annotate_detection, detect_target
 from lstk_eye.pipeline.interfaces import TargetTracker
@@ -125,6 +133,27 @@ class Runtime:
         self.calibration = WindowCalibration(cfg.calibration)
         self.composer = SceneComposer(self.calibration, cfg.display)
         self.store = RunStore(cfg.storage)
+        # Optional arm: built (and its loop started) once; modes borrow it.
+        # A missing arm or arm camera must not take the glasses down with
+        # it - degrade to "no arm" and keep serving.
+        self.arm = None
+        self._detector = None
+        try:
+            self.arm = factories.create_arm_service(cfg)
+            if self.arm is not None:
+                self.arm.start()
+                # Warm the person detector now so "protect me" answers instantly.
+                self._detector = factories.create_person_detector(cfg)
+        except (HardwareError, DependencyError) as e:
+            log.error("arm disabled: %s", e)
+            if self.arm is not None:
+                self.arm.stop()
+                self.arm = None
+        self.modes = default_registry(cfg, lambda: self._detector)
+
+    def close(self) -> None:
+        if self.arm is not None:
+            self.arm.stop()
 
 
 _ROTATE_CODES = {
@@ -182,6 +211,9 @@ class DeviceSession:
         # Ongoing chat: (question, answer) pairs, cleared by reset.
         self._history: list[tuple[str, str]] = []
         self._calib: _CalibState | None = None
+        # An active mode plugin (protect, head-aim, ...) owns the HUD and the
+        # arm until a stop phrase or a double-click.
+        self._mode: Mode | None = None
         # When set, the current scene is a transient prompt over a live
         # session; previews restore the slide after the deadline.
         self._prompt_until: float | None = None
@@ -211,6 +243,11 @@ class DeviceSession:
         with self._lock:
             if self._calib is not None:
                 return PhotoAck(count=len(self._photos), scene=self._calib_capture(jpeg))
+            if self._mode is not None:
+                scene = self._mode.on_photo(jpeg)
+                if scene is not None:
+                    self._set_scene(scene)
+                return PhotoAck(count=0, scene=self._scene)
             # Guard the buffer: a preview-sized or undecodable frame must
             # never become the capture the planner sees (the camera can emit
             # a stale low-res frame right after a resolution switch).
@@ -316,6 +353,28 @@ class DeviceSession:
         if is_calibration_request(question):
             return self._start_calibration()
 
+        # Modes: a stop phrase ends the active one, a cue starts/switches
+        # one, anything else while a mode runs is the mode's business.
+        if self._mode is not None:
+            if (
+                matches_phrase(question, self._rt.cfg.modes.stop_phrases)
+                or match_intent(question) == "cancel"
+            ):
+                return AskResponse(
+                    session_id=self.session_id, scene=self._stop_mode(), active=False
+                )
+            spec = self._rt.modes.match(question)
+            if spec is not None and spec.name != self._mode.name:
+                return self._start_mode(spec)
+            if spec is None:
+                scene = self._mode.on_ask(question)
+                if scene is not None:
+                    self._set_scene(scene)
+            return AskResponse(session_id=self.session_id, scene=self._scene, active=True)
+        spec = self._rt.modes.match(question)
+        if spec is not None:
+            return self._start_mode(spec)
+
         # Voice commands during an active session ("back", "repeat", "cancel")
         # never start a new pipeline run.
         if self.active:
@@ -420,10 +479,18 @@ class DeviceSession:
             # buffer, and any in-flight calibration all go. Aborting a
             # calibration must not read like a successful one.
             message = "calibration off" if self._calib is not None else "done"
+            if self._mode is not None:
+                message = f"{self._mode.name} off"
+                self._stop_mode()
             self._calib = None
             self._history = []
             self._photos = []
             return SceneResponse(scene=self._finish(message), active=False)
+        if self._mode is not None:
+            if event_type == "cancel":
+                return SceneResponse(scene=self._stop_mode(), active=False)
+            # The mode owns the screen; slide navigation means nothing here.
+            return SceneResponse(scene=None, active=True)
         if self._calib is not None:
             if event_type == "cancel":
                 # Same exit as the voice cancel phrase.
@@ -475,6 +542,15 @@ class DeviceSession:
                     self._calib_preview(jpeg)
                 except PipelineError:
                     log.debug("calibration preview rejected", exc_info=True)
+                return SceneResponse(scene=self._scene_if_newer(last_seq), active=True)
+            if self._mode is not None:
+                try:
+                    scene = self._mode.on_preview(jpeg)
+                except PipelineError:
+                    scene = None
+                    log.debug("mode preview rejected", exc_info=True)
+                if scene is not None:
+                    self._set_scene(scene)
                 return SceneResponse(scene=self._scene_if_newer(last_seq), active=True)
             if not self.active:
                 return SceneResponse(scene=self._scene_if_newer(last_seq), active=False)
@@ -823,6 +899,50 @@ class DeviceSession:
             slide,
             size=(slide.size[0] * self._track_scale, slide.size[1] * self._track_scale),
         )
+
+    # --- modes ---
+
+    def _start_mode(self, spec: ModeSpec) -> AskResponse:
+        rt = self._rt
+        if spec.needs_arm and rt.arm is None:
+            scene = self._set_scene(
+                rt.composer.status("no arm", self._next_seq(), "enable [arm] in config")
+            )
+            if self.active:
+                self._restore_slide_after_prompt()
+            return AskResponse(session_id=self.session_id, scene=scene, active=self.active)
+        if self._mode is not None:
+            self._mode.stop()
+            self._mode = None
+        # The mode takes the screen: any slide session, tracker, and photo
+        # buffer end here (chat history survives, like a click does).
+        self._slides = []
+        self._tracker = None
+        self._prompt_until = None
+        self._photos = []
+        ctx = ModeContext(
+            cfg=rt.cfg, composer=rt.composer, next_seq=self._next_seq,
+            decode=self._decode, arm=rt.arm, device_id=self.device_id,
+        )
+        mode = spec.create(ctx)
+        scene = mode.start()
+        self._mode = mode
+        self.session_id = self.session_id or uuid.uuid4().hex[:8]
+        self.active = True
+        log.info("[%s] mode %s started", self.device_id, spec.name)
+        return AskResponse(session_id=self.session_id, scene=self._set_scene(scene), active=True)
+
+    def _stop_mode(self) -> DisplayScene:
+        name = self._mode.name if self._mode is not None else "mode"
+        if self._mode is not None:
+            try:
+                self._mode.stop()
+            except Exception:
+                log.exception("mode %s stop failed", name)
+            self._mode = None
+        self.active = False
+        log.info("[%s] mode %s stopped", self.device_id, name)
+        return self._set_scene(self._rt.composer.status(f"{name} off", self._next_seq()))
 
     def _finish(self, message: str) -> DisplayScene:
         self.active = False

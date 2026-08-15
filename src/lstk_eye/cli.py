@@ -182,6 +182,142 @@ def target(
     console.print("display it on a screen, then say 'calibrate' to the glasses")
 
 
+arm_app = typer.Typer(help="Robot arm tools: probe hardware, find signs, relax servos")
+app.add_typer(arm_app, name="arm")
+
+
+@arm_app.command("probe")
+def arm_probe(
+    config: Path | None = ConfigOpt,
+    cameras: bool = typer.Option(True, help="List OpenCV camera indices that deliver frames"),
+    wiggle: bool = typer.Option(
+        False, help="Move pan/tilt a few degrees each way and report which way the image shifts"
+    ),
+):
+    """Ping the servo bus, read joint angles, list cameras. With --wiggle,
+    measure pan_sign/tilt_sign for the config from actual image motion."""
+    from lstk_eye.arm.bus import FeetechArm
+
+    cfg = _load(config, None)
+    if cfg.arm.backend != "feetech":
+        typer.echo("arm.backend is not 'feetech' - set [arm] in the config first")
+    if cameras:
+        import cv2
+
+        typer.echo("cameras:")
+        for i in range(4):
+            cap = cv2.VideoCapture(i)
+            ok, frame = cap.read()
+            cap.release()
+            if ok and frame is not None:
+                typer.echo(f"  index {i}: {frame.shape[1]}x{frame.shape[0]}")
+    if not cfg.arm.port:
+        typer.echo("arm.port not set - skipping servo probe")
+        raise typer.Exit(0)
+    bus = FeetechArm(cfg.arm.port, cfg.arm.calibration_path, cfg.arm.baudrate)
+    pos = bus.read_positions()
+    health = bus.health()
+    typer.echo("joints (deg):")
+    for j, deg in pos.items():
+        lo, hi = bus.limits(j)
+        typer.echo(
+            f"  {j:14s} {deg:8.1f}   range [{lo:.0f}, {hi:.0f}]   "
+            f"{health[j]['volt']:.1f} V  {health[j]['temp_c']:.0f} C"
+        )
+    if wiggle:
+        _wiggle(bus, cfg)
+    bus.close()
+
+
+def _wiggle(bus, cfg) -> None:
+    """Empirical sign check: step a joint, measure the mean optical-flow
+    shift of the arm camera, print the sign to put in the config."""
+    import time
+
+    import cv2
+    import numpy as np
+
+    from lstk_eye.arm.camera import Cv2Camera
+
+    cam = Cv2Camera(cfg.arm.camera_index, cfg.arm.camera_width, cfg.arm.camera_height)
+    bus.configure()
+    bus.set_torque(True)
+    rest = bus.read_positions()
+    bus.write_goals(dict(rest))
+    time.sleep(0.5)
+
+    def shift_for(joint: str, delta: float) -> tuple[float, float]:
+        f0 = cv2.cvtColor(cam.latest()[0], cv2.COLOR_BGR2GRAY)
+        bus.write_goals({joint: rest[joint] + delta})
+        time.sleep(0.8)
+        f1 = cv2.cvtColor(cam.latest()[0], cv2.COLOR_BGR2GRAY)
+        bus.write_goals({joint: rest[joint]})
+        time.sleep(0.8)
+        (dx, dy), _ = cv2.phaseCorrelate(np.float32(f0), np.float32(f1))
+        return dx, dy
+
+    for joint, axis in ((cfg.arm.pan_joint, "pan"), (cfg.arm.tilt_joint, "tilt")):
+        dx, dy = shift_for(joint, 6.0)
+        # A positive joint step that shifts the image content LEFT (dx<0)
+        # means the camera turned right: a target on the right needs a
+        # positive step -> sign +1. Same logic vertically (dy<0 = camera up).
+        comp = dx if axis == "pan" else dy
+        sign = 1.0 if comp < 0 else -1.0
+        typer.echo(f"{axis}: +6 deg on {joint} shifted image by ({dx:.1f}, {dy:.1f}) px -> {axis}_sign = {sign:+.0f}")
+    cam.close()
+
+
+@arm_app.command("relax")
+def arm_relax(config: Path | None = ConfigOpt):
+    """Disable torque so the arm can be posed by hand (it will sag - hold it)."""
+    from lstk_eye.arm.bus import FeetechArm
+
+    cfg = _load(config, None)
+    bus = FeetechArm(cfg.arm.port, cfg.arm.calibration_path, cfg.arm.baudrate)
+    bus.set_torque(False)
+    bus.close()
+    typer.echo("torque off")
+
+
+@arm_app.command("pose")
+def arm_pose(
+    config: Path | None = ConfigOpt,
+    seconds: int = typer.Option(10, help="How long the servos stay limp for hand-posing"),
+):
+    """Torque off for a few seconds so you can pose the arm by hand (support
+    it - it sags), then torque on and hold that pose. Start the server after
+    this: the pose it finds is the aim rest pose."""
+    import time
+
+    from lstk_eye.arm.bus import FeetechArm
+
+    cfg = _load(config, None)
+    bus = FeetechArm(cfg.arm.port, cfg.arm.calibration_path, cfg.arm.baudrate)
+    bus.set_torque(False)
+    for left in range(seconds, 0, -1):
+        typer.echo(f"  pose the arm... torque on in {left}s")
+        time.sleep(1)
+    pos = bus.read_positions()
+    bus.set_torque(True)
+    bus.write_goals(pos)
+    bus.close()
+    typer.echo("holding: " + ", ".join(f"{j}={v:.0f}" for j, v in pos.items()))
+
+
+@arm_app.command("hold")
+def arm_hold(config: Path | None = ConfigOpt):
+    """Enable torque at the current pose (the pose the server will treat as rest)."""
+    from lstk_eye.arm.bus import FeetechArm
+
+    cfg = _load(config, None)
+    bus = FeetechArm(cfg.arm.port, cfg.arm.calibration_path, cfg.arm.baudrate)
+    pos = bus.read_positions()
+    bus.set_torque(True)
+    bus.write_goals(pos)
+    bus.close()
+    typer.echo("holding: " + ", ".join(f"{j}={v:.0f}" for j, v in pos.items()))
+
+
 @app.command()
 def doctor(
     profile: str | None = ProfileOpt,

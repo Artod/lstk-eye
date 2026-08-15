@@ -13,8 +13,8 @@ port = 8321
 zeroconf = true          # advertise lstk-eye.local via mDNS for the glasses
 
 [stt]
-backend = "whisper"      # whisper | mock
-model = "small"          # faster-whisper size: tiny/base/small/medium
+backend = "whisper"      # whisper | mlx (Apple-silicon GPU, macOS) | mock
+model = "small"          # faster-whisper size: tiny/base/small/medium; mlx: an HF repo id
 language = ""            # empty = autodetect
 
 [segmenter]
@@ -47,3 +47,27 @@ miss_hide = 4            # consecutive misses before arrows hide
 [storage]
 dir = "runs"
 save_sessions = true     # keep capture/marked/plan per request for debugging
+
+[arm]
+# Optional robot arm with a camera on it (SO-101 class, Feetech bus servos),
+# steered by visual servoing. Modes "protect me" / "manual mode" need it.
+backend = "none"         # feetech | mock | none
+port = ""                # servo bus serial port, e.g. /dev/tty.usbmodemXXXX
+calibration_path = ""    # lerobot calibration JSON for the arm
+camera_index = 1         # OpenCV index of the arm camera (0 is usually built-in)
+pan_joint = "shoulder_pan"
+tilt_joint = "wrist_flex"
+pan_sign = 1.0           # from `lstk-eye arm probe --wiggle`
+tilt_sign = -1.0
+gain = 0.6               # fraction of the aim error corrected per loop step
+max_step_deg = 8.0
+pan_range_deg = 80.0     # soft cone around the pose the server started with
+tilt_range_deg = 45.0
+return_home_s = 4.0      # glide back to rest after this long without a target
+detector = "yolo"        # yolo | mock  (yolo11n via ultralytics)
+
+[modes]
+# Voice cues (stem-matched, EN/RU); stop phrases end any mode.
+protect_phrases = ["protect me", "guard me", "защити", "охраняй"]
+headaim_phrases = ["manual mode", "head aim", "follow my head", "ручной режим"]
+stop_phrases = ["stop", "stand down", "стоп", "отбой"]

@@ -112,6 +112,22 @@ Check your environment anytime with:
 uv run lstk-eye doctor
 ```
 
+## Modes: a robot arm that follows
+
+Optional: put a camera on a robot arm (SO-101 class, Feetech bus servos) and the
+glasses grow voice-switched **modes** — plugins that take over the HUD and the arm:
+
+- **"protect me"** — the arm tracks the nearest person (YOLO + lock-on), mid-body.
+- **"manual mode"** — helicopter-gunner style: the arm points where you look. No IMU —
+  the glasses' frame is SIFT-matched into the arm camera's view and your calibrated
+  line of sight is carried across.
+
+Modes never touch joints; they install a *target source* into a 30 Hz visual-servo
+loop. A new behavior (friend/foe sentry, follow-the-object) is one class. Set up
+`[arm]` in the config, run `lstk-eye arm probe --wiggle` once for the joint signs, and
+watch `/api/v1/arm/stream` for the arm's view with overlays. Details in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 ## Firmware
 
 Arduino sketch for the XIAO ESP32S3 Sense lives in
@@ -124,6 +140,8 @@ flashing instructions: [firmware/README.md](firmware/README.md).
 src/lstk_eye/          server package
   protocol/            device<->server wire schemas (pydantic)
   pipeline/            STT, segmentation, planner, relocalization (all pluggable)
+  arm/                 robot arm: servo bus, camera, visual-servo aim, target sources
+  modes/               voice-switched behavior plugins (protect, head-aim)
   simulator/           software stand-in for the glasses
 firmware/              Arduino sketch for the glasses
 docs/                  architecture, protocol, hardware guide

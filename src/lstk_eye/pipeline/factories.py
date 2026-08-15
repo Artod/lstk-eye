@@ -77,3 +77,44 @@ def create_relocalizer(cfg: AppConfig) -> RelocalizerFactory:
     from lstk_eye.pipeline.reloc.template import TemplateRelocalizerFactory
 
     return TemplateRelocalizerFactory(cfg.reloc)
+
+
+def create_person_detector(cfg: AppConfig):
+    if cfg.arm.detector == "mock":
+        from lstk_eye.arm.detect import MockPersonDetector
+
+        return MockPersonDetector()
+    try:
+        from lstk_eye.arm.detect import YoloPersonDetector
+    except ImportError as e:
+        raise DependencyError(
+            "ultralytics is not installed (needed for arm.detector=yolo)",
+            install_hint='pip install "lstk-eye[seg]"',
+        ) from e
+    return YoloPersonDetector(cfg.arm.detector_model, cfg.arm.detector_imgsz, cfg.arm.detector_conf)
+
+
+def create_arm_service(cfg: AppConfig):
+    """The arm loop, or None when arm.backend is 'none'. Mock builds a
+    simulated arm fed by a MockCamera (tests push frames into it)."""
+    backend = cfg.arm.backend
+    if backend == "none":
+        return None
+    from lstk_eye.arm.service import ArmService
+
+    if backend == "mock":
+        from lstk_eye.arm.bus import MockArm
+        from lstk_eye.arm.camera import MockCamera
+
+        return ArmService(MockArm(), MockCamera(), cfg.arm)
+    if backend == "feetech":
+        from lstk_eye.arm.bus import FeetechArm
+        from lstk_eye.arm.camera import Cv2Camera
+
+        bus = FeetechArm(cfg.arm.port, cfg.arm.calibration_path, cfg.arm.baudrate)
+        bus.configure()
+        camera = Cv2Camera(
+            cfg.arm.camera_index, cfg.arm.camera_width, cfg.arm.camera_height, cfg.arm.camera_fps
+        )
+        return ArmService(bus, camera, cfg.arm)
+    raise ConfigError(f"unknown arm backend: {backend}")

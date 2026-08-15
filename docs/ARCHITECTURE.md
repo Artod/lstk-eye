@@ -130,6 +130,35 @@ once). Heavy dependencies (faster-whisper, ultralytics) are imported only inside
 module that wraps them, so the mock profile, the test suite, and CI run with zero ML
 dependencies and no API key.
 
+## Modes and the arm (optional)
+
+Modes are plugins that take over the glasses (and, if present, a robot arm
+carrying a camera) on a voice cue. `lstk_eye.modes` holds the registry:
+`ModeSpec(name, matches(question), create(ctx))`. The session stays a thin
+router: while a mode is active it forwards previews / photos / non-command
+speech to the mode and shows the mode's scenes; a stop phrase or a double
+click ends it. Adding a mode is one class and one registry entry; the
+chat/locate/calibration flows never see it.
+
+The arm (`lstk_eye.arm`) is layered so each piece swaps independently:
+
+```
+bus.py      ArmBus         degrees in/out; FeetechArm (STS3215, lerobot calibration) | MockArm
+camera.py   FrameSource    latest-frame source; Cv2Camera thread | MockCamera
+aim.py      AimController  pure pan/tilt servo math (pixel error -> joint goals)
+targets.py  TargetSource   where to aim: PersonTargetSource (YOLO + lock-on) | GazeTargetSource (SIFT)
+service.py  ArmService     the 30 Hz loop: frame -> target -> aim step -> bus; status + overlay
+```
+
+Modes never touch joints - they install a `TargetSource` into the service and
+read status back for the HUD. Built-in modes: **protect** (track the nearest
+person, mid-body) and **headaim** (aim where the wearer looks: the glasses'
+preview frame is SIFT-matched into the arm frame and the calibrated display
+center is carried across - no IMU). A friend/foe sentry is a target source
+that classifies faces; nothing else changes. `arm.backend="mock"` runs the
+whole loop against a simulated arm for tests; `GET /api/v1/arm/stream` is an
+MJPEG view of the arm camera with overlays for demos.
+
 ## Latency budget
 
 | Path | Budget | Why |

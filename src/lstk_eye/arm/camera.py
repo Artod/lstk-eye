@@ -1,0 +1,93 @@
+"""The arm camera as a latest-frame source.
+
+A capture thread keeps only the newest frame: the aim loop must never work
+on a queue of stale images. ``MockCamera`` is the same surface for tests
+and the simulated arm - push frames in, the loop reads them out.
+"""
+
+import logging
+import threading
+import time
+from abc import ABC, abstractmethod
+
+import numpy as np
+
+from lstk_eye.errors import HardwareError
+
+log = logging.getLogger(__name__)
+
+
+class FrameSource(ABC):
+    @abstractmethod
+    def latest(self) -> tuple[np.ndarray, float] | None:
+        """Newest BGR frame and its monotonic timestamp, or None before the
+        first frame."""
+        ...
+
+    def close(self) -> None:  # noqa: B027 - optional hook
+        pass
+
+
+class MockCamera(FrameSource):
+    def __init__(self, frame: np.ndarray | None = None):
+        self._frame = frame
+        self._ts = time.monotonic() if frame is not None else 0.0
+        self._lock = threading.Lock()
+
+    def push(self, frame: np.ndarray) -> None:
+        with self._lock:
+            self._frame = frame
+            self._ts = time.monotonic()
+
+    def latest(self) -> tuple[np.ndarray, float] | None:
+        with self._lock:
+            if self._frame is None:
+                return None
+            return self._frame, self._ts
+
+
+class Cv2Camera(FrameSource):
+    def __init__(self, index: int, width: int = 640, height: int = 480, fps: int = 30):
+        import cv2
+
+        self._cap = cv2.VideoCapture(index)
+        if not self._cap.isOpened():
+            raise HardwareError(
+                f"arm camera {index} could not be opened (check the index and macOS camera permission)"
+            )
+        self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+        self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+        self._cap.set(cv2.CAP_PROP_FPS, fps)
+        self._cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        ok, frame = self._cap.read()
+        if not ok or frame is None:
+            self._cap.release()
+            raise HardwareError(f"arm camera {index} opened but delivers no frames")
+        self._frame = frame
+        self._ts = time.monotonic()
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self.frames = 0
+        self._thread = threading.Thread(target=self._run, name="arm-camera", daemon=True)
+        self._thread.start()
+        log.info("arm camera %d up: %dx%d", index, frame.shape[1], frame.shape[0])
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            ok, frame = self._cap.read()
+            if not ok or frame is None:
+                time.sleep(0.02)
+                continue
+            with self._lock:
+                self._frame = frame
+                self._ts = time.monotonic()
+                self.frames += 1
+
+    def latest(self) -> tuple[np.ndarray, float] | None:
+        with self._lock:
+            return self._frame, self._ts
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=1.0)
+        self._cap.release()

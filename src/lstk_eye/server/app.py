@@ -6,9 +6,11 @@ runs in the threadpool so preview frames from other devices are not starved
 while one request is planning.
 """
 
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from lstk_eye import __version__
@@ -60,6 +62,7 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
         yield
         if advertiser:
             await run_in_threadpool(advertiser.stop)
+        await run_in_threadpool(runtime.close)
 
     app = FastAPI(title="lstk-eye", version=__version__, lifespan=lifespan)
     app.state.cfg = cfg
@@ -111,5 +114,48 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
     @app.get("/api/v1/scene", response_model=SceneResponse)
     async def scene(device_id: str = Query("glasses"), last_seq: int = Query(-1)) -> SceneResponse:
         return await run_in_threadpool(sessions.get(device_id).scene_since, last_seq)
+
+    # --- arm: status and the debug/demo video of what the arm camera sees ---
+
+    @app.get("/api/v1/arm/status")
+    async def arm_status() -> dict:
+        if runtime.arm is None:
+            return {"enabled": False}
+        st = runtime.arm.status()
+        return {
+            "enabled": True, "source": st.source, "detail": st.detail,
+            "tracking": st.tracking, "pan": round(st.pan, 2), "tilt": round(st.tilt, 2),
+            "fps": round(st.fps, 1), "error": st.error,
+        }
+
+    @app.get("/api/v1/arm/frame.jpg")
+    async def arm_frame() -> Response:
+        if runtime.arm is None:
+            raise HTTPException(status_code=404, detail="arm disabled")
+        jpg = runtime.arm.overlay_jpeg()
+        if jpg is None:
+            raise HTTPException(status_code=503, detail="no frame yet")
+        return Response(content=jpg, media_type="image/jpeg")
+
+    @app.get("/api/v1/arm/stream")
+    async def arm_stream() -> StreamingResponse:
+        """MJPEG stream of the arm camera with overlays - open it in a
+        browser next to the glasses for demos."""
+        if runtime.arm is None:
+            raise HTTPException(status_code=404, detail="arm disabled")
+
+        async def gen():
+            last = None
+            while True:
+                jpg = runtime.arm.overlay_jpeg()
+                if jpg is not None and jpg is not last:
+                    last = jpg
+                    yield (
+                        b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                        + str(len(jpg)).encode() + b"\r\n\r\n" + jpg + b"\r\n"
+                    )
+                await asyncio.sleep(0.05)
+
+        return StreamingResponse(gen(), media_type="multipart/x-mixed-replace; boundary=frame")
 
     return app

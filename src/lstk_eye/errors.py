@@ -27,3 +27,7 @@ class PipelineError(LstkError):
 
 class PlanningError(PipelineError):
     """The planner returned an unusable plan (invalid marks, empty steps, API failure)."""
+
+
+class HardwareError(LstkError):
+    """A device attached to the laptop (arm bus, arm camera) is missing or misbehaving."""

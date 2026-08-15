@@ -1,0 +1,127 @@
+"""Target sources: given the arm camera frame, where should the arm aim?
+
+Each mode installs one source into the arm service; the service's loop
+calls ``target(frame)`` every iteration and servoes toward the answer.
+Sources are the plugin seam for new behaviors - a friend/foe sentry is a
+source that classifies faces and returns the stranger, nothing else in the
+arm stack changes.
+"""
+
+import threading
+import time
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from lstk_eye.arm.detect import Detection, PersonDetector
+from lstk_eye.arm.gaze import GazeMatcher
+
+
+@dataclass(frozen=True)
+class Target:
+    x: float  # normalized in the arm frame
+    y: float
+    label: str = ""
+    # For overlays: boxes (normalized x, y, w, h) with a flag whether each is
+    # the one being tracked.
+    boxes: tuple[tuple[float, float, float, float, bool], ...] = field(default_factory=tuple)
+
+
+class TargetSource(ABC):
+    name: str = "target"
+
+    @abstractmethod
+    def target(self, frame_bgr: np.ndarray) -> Target | None: ...
+
+    def status(self) -> str:
+        """One short line for the HUD."""
+        return ""
+
+
+class PersonTargetSource(TargetSource):
+    """Aim at a person. Lock-on policy: keep following the tracked id while
+    it is visible; otherwise pick the largest (nearest) person. The aim point
+    is the box center - mid-body, per the brief."""
+
+    name = "person"
+
+    def __init__(self, detector: PersonDetector, hold_s: float = 0.6):
+        self._det = detector
+        self._locked_id: int | None = None
+        self._last: Target | None = None
+        self._last_seen = 0.0
+        self._hold_s = hold_s
+        self.count = 0
+
+    def target(self, frame_bgr: np.ndarray) -> Target | None:
+        dets = self._det.detect(frame_bgr)
+        self.count = len(dets)
+        now = time.monotonic()
+        if not dets:
+            # Brief detector dropouts (a blink of occlusion) keep the last
+            # aim rather than freezing and re-acquiring.
+            if self._last is not None and now - self._last_seen < self._hold_s:
+                return self._last
+            self._locked_id = None
+            return None
+        chosen: Detection | None = None
+        if self._locked_id is not None:
+            chosen = next((d for d in dets if d.track_id == self._locked_id), None)
+        if chosen is None:
+            chosen = max(dets, key=lambda d: d.area)
+            self._locked_id = chosen.track_id
+        cx, cy = chosen.center
+        boxes = tuple((d.x, d.y, d.w, d.h, d is chosen) for d in dets)
+        self._last = Target(x=cx, y=cy, label="person", boxes=boxes)
+        self._last_seen = now
+        return self._last
+
+    def status(self) -> str:
+        if self.count == 0:
+            return "no one"
+        return "1 person" if self.count == 1 else f"{self.count} people"
+
+
+class GazeTargetSource(TargetSource):
+    """Aim where the wearer looks: the glasses' latest frame is matched into
+    the arm frame and the calibrated display center is carried across."""
+
+    name = "gaze"
+
+    def __init__(self, matcher: GazeMatcher, gaze_xy: tuple[float, float], stale_s: float = 1.5):
+        self._matcher = matcher
+        self._gaze = gaze_xy
+        self._lock = threading.Lock()
+        self._eye_ts = 0.0
+        self._stale_s = stale_s
+        self.last_inliers = 0
+        self.eye_frames = 0
+
+    def set_eye_frame(self, gray: np.ndarray) -> None:
+        with self._lock:
+            if self._matcher.set_eye_frame(gray):
+                self._eye_ts = time.monotonic()
+                self.eye_frames += 1
+
+    def target(self, frame_bgr: np.ndarray) -> Target | None:
+        with self._lock:
+            if not self._matcher.has_eye_frame:
+                self.last_inliers = 0
+                return None
+            if time.monotonic() - self._eye_ts > self._stale_s:
+                # The glasses stopped streaming (session ended, WiFi hiccup):
+                # hold rather than chase a frozen picture.
+                self.last_inliers = 0
+                return None
+            m = self._matcher.locate(frame_bgr, self._gaze)
+        if m is None:
+            self.last_inliers = 0
+            return None
+        self.last_inliers = m.inliers
+        return Target(x=m.x, y=m.y, label="gaze")
+
+    def status(self) -> str:
+        if self.eye_frames == 0:
+            return "waiting eye"
+        return "locked" if self.last_inliers else "searching"

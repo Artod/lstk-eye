@@ -80,6 +80,23 @@ Exits: double click (`calibration off`) or voice "cancel"; "calibrate"
 again restarts from point 1. Mirrored solutions (camera rotation config off
 by 180) are accepted - calibration still works, a warning lands in the log.
 
+### Modes (arm)
+Enter: say a cue - "protect me" / "защити" (person tracking) or "manual mode" /
+"ручной режим" (arm follows the wearer's gaze). Any running chat or calibration
+ends; a mode owns the screen until it is stopped.
+
+| Screen | Meaning |
+|---|---|
+| `PROTECT: scanning` / `no one` / `1 person` / `N people` + `say stop / 2click` | arm status, refreshed on the preview heartbeat |
+| `AIM: waiting eye` / `searching` / `locked` + reticle + `say stop / 2click` | reticle marks the point of view carried to the arm |
+| `no arm` + `enable [arm] in config` | cue heard, arm not configured/available; nothing changes |
+| `<mode> off` | mode ended (voice "stop"/"отбой"/cancel, or double click) |
+
+While a mode runs: single click is ignored (no photo buffer), next/prev/repeat
+do nothing, another mode's cue switches modes directly, any other speech
+re-shows the mode line. After `<mode> off` the glasses are idle: click + ask
+as usual.
+
 ### Errors
 Any error screen: `! error` + reason + `2click = reset` - on both server
 scenes and firmware-local screens.
@@ -103,4 +120,7 @@ All wearer-facing strings live in `SceneComposer` and this table; keep them
 | done | `done` |
 | calibration end | `calibrated` + `hold btn + ask` |
 | calibration abort | `calibration off` |
+| mode running | `PROTECT: <status>` / `AIM: <status>` + `say stop / 2click` |
+| mode ended | `<mode> off` |
+| mode without arm | `no arm` + `enable [arm] in config` |
 | error | `! <reason>` + `2click = reset` |

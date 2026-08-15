@@ -131,6 +131,72 @@ class StorageConfig(BaseModel):
     save_sessions: bool = True
 
 
+class ArmConfig(BaseModel):
+    """Robot arm with a camera on it (SO-101 class, Feetech bus servos),
+    aimed by visual servoing: the arm turns until the target sits at the
+    center of the arm camera. Off by default; ``backend="mock"`` runs the
+    whole aim loop against a simulated arm and a frame you feed in tests."""
+
+    backend: Literal["feetech", "mock", "none"] = "none"
+    port: str = ""  # serial port of the servo bus, e.g. /dev/tty.usbmodem5B610370761
+    baudrate: int = 1_000_000
+    # lerobot-style calibration JSON (id/homing_offset/range_min/range_max per
+    # joint). Homing offsets are already in the servos' EEPROM; ranges give
+    # the degree zero (mid-range) and the hard travel limits.
+    calibration_path: str = ""
+    camera_index: int = 1  # OpenCV index of the arm camera (0 is usually the built-in)
+    camera_width: int = 640
+    camera_height: int = 480
+    camera_fps: int = 30
+    # Joints that steer the camera. Everything else holds its startup pose.
+    pan_joint: str = "shoulder_pan"
+    tilt_joint: str = "wrist_flex"
+    # +1/-1: which way a positive joint step moves the image. Determined by
+    # `lstk-eye arm probe --wiggle` on the real build.
+    pan_sign: float = 1.0
+    tilt_sign: float = -1.0
+    hfov_deg: float = 60.0  # arm camera horizontal field of view
+    vfov_deg: float = 46.0
+    gain: float = 0.6  # fraction of the pixel error corrected per loop iteration
+    max_step_deg: float = 8.0  # per-iteration slew limit
+    deadband_deg: float = 0.6
+    # Soft travel limits around the startup pose (degrees each way).
+    pan_range_deg: float = 80.0
+    tilt_range_deg: float = 45.0
+    # Seconds without a target before the arm glides back to its rest pose
+    # (0 disables the return).
+    return_home_s: float = 4.0
+    loop_hz: float = 30.0
+    detector: Literal["yolo", "mock"] = "yolo"
+    detector_model: str = "yolo11n.pt"
+    detector_imgsz: int = 480
+    detector_conf: float = 0.4
+
+
+class ModesConfig(BaseModel):
+    """Voice phrases that switch the arm/HUD into a mode. Matching is by
+    normalized word stems (see intents.normalize_words), so 'protect me' and
+    'защити меня' both hit the protect mode."""
+
+    protect_phrases: list[str] = Field(
+        default_factory=lambda: [
+            "protect me", "protect", "guard me", "guard mode",
+            "защити", "защищай", "защита", "охраняй", "охрана",
+        ]
+    )
+    headaim_phrases: list[str] = Field(
+        default_factory=lambda: [
+            "manual mode", "manual", "head aim", "follow my head", "follow me",
+            "ручной режим", "ручной", "за головой", "следи за взглядом",
+        ]
+    )
+    stop_phrases: list[str] = Field(
+        default_factory=lambda: [
+            "stop", "stand down", "at ease", "release", "стоп", "отбой", "хватит", "вольно",
+        ]
+    )
+
+
 class DebugConfig(BaseModel):
     # Allow POST /api/v1/ask?text=... to bypass STT. Forced on by the mock
     # profile; useful for the simulator and tests.
@@ -157,6 +223,8 @@ class AppConfig(BaseSettings):
     calibration: CalibrationConfig = Field(default_factory=CalibrationConfig)
     reloc: RelocConfig = Field(default_factory=RelocConfig)
     storage: StorageConfig = Field(default_factory=StorageConfig)
+    arm: ArmConfig = Field(default_factory=ArmConfig)
+    modes: ModesConfig = Field(default_factory=ModesConfig)
     debug: DebugConfig = Field(default_factory=DebugConfig)
 
     @classmethod
@@ -186,6 +254,14 @@ class AppConfig(BaseSettings):
                 "stt": self.stt.model_copy(update={"backend": "mock"}),
                 "segmenter": self.segmenter.model_copy(update={"backend": "mock"}),
                 "planner": self.planner.model_copy(update={"backend": "mock"}),
+                # The arm is optional even in mock: "none" keeps it off,
+                # anything else becomes the simulated arm.
+                "arm": self.arm.model_copy(
+                    update={
+                        "backend": "none" if self.arm.backend == "none" else "mock",
+                        "detector": "mock",
+                    }
+                ),
                 "debug": self.debug.model_copy(update={"allow_text_ask": True}),
             }
         )
