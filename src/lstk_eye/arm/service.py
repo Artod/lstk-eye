@@ -103,6 +103,7 @@ class ArmService:
         self._lead_pan = Lead()
         self._lead_tilt = Lead()
         self._written: tuple[float, float] | None = None
+        self._locked = False
         bus.set_torque(True)
         bus.write_goals(dict(start))
         log.info(
@@ -172,6 +173,7 @@ class ArmService:
             self._lead_pan.reset()
             self._lead_tilt.reset()
             self._written = None
+            self._locked = False
             self._stance_len = 0.0
             return
         self._stance_t0 = time.monotonic()
@@ -297,11 +299,11 @@ class ArmService:
         self._t_cmd = 0.0
         if target is not None and fresh:
             self._last_target_ts = now
-            if self._settled():
-                m_pan, m_tilt = self._pose_at(ts - self._cfg.camera_latency_s)
+            m_pan, m_tilt = self._pose_at(ts - self._cfg.camera_latency_s)
+            if self._settled() and not self._in_lock_zone(target, m_pan, m_tilt):
                 tx, ty = self._with_lead(m_pan, m_tilt, target.x, target.y, ts)
                 # Desired aim; the trajectory generator below carries the
-                # servo there smoothly.
+                # servo there.
                 self._aim.aim_from(m_pan, m_tilt, tx, ty)
                 self._t_cmd = 1.0
         elif target is not None:
@@ -336,8 +338,36 @@ class ArmService:
                     self._fps, self._t_frame_age, self._t_detect, self._t_io,
                 )
             self._error = ""
-            self._refresh_overlay(frame, target, source.status() if source else "idle")
+            status = source.status() if source else "idle"
+            if target is not None and self._locked:
+                status = f"{status}  LOCKED"
+            self._refresh_overlay(frame, target, status)
         return target
+
+    def _in_lock_zone(self, target: Target, m_pan: float, m_tilt: float) -> bool:
+        """Snap-lock with hysteresis: True while the arm should hold still."""
+        cfg = self._cfg
+        w, h = target.size if target.size else (0.0, 0.0)
+        rx = min(max(cfg.lock_frac_x * w, cfg.lock_min), cfg.lock_max)
+        ry = min(max(cfg.lock_frac_y * h, cfg.lock_min), cfg.lock_max)
+        ex, ey = abs(target.x - 0.5), abs(target.y - 0.5)
+        if self._locked:
+            if ex > rx * cfg.unlock_ratio or ey > ry * cfg.unlock_ratio:
+                self._locked = False
+        elif ex <= rx and ey <= ry:
+            self._locked = True
+            # Freeze ON the target: the goal becomes the target's absolute
+            # angle as seen from the pose the frame was taken at (full
+            # correction, no gain), so a stale far-off desired aim cannot
+            # carry the arm past a person it has already centered.
+            lim_p, lim_t = self._aim.cfg.pan_limits, self._aim.cfg.tilt_limits
+            gp = m_pan + cfg.pan_sign * (target.x - 0.5) * cfg.hfov_deg
+            gt = m_tilt + cfg.tilt_sign * (target.y - 0.5) * cfg.vfov_deg
+            self._aim.pan = min(max(gp, lim_p[0]), lim_p[1])
+            self._aim.tilt = min(max(gt, lim_t[0]), lim_t[1])
+            self._traj_pan.reset(self._aim.pan)
+            self._traj_tilt.reset(self._aim.tilt)
+        return self._locked
 
     def _with_lead(
         self, m_pan: float, m_tilt: float, tx: float, ty: float, ts: float
@@ -433,6 +463,7 @@ class ArmService:
                             "loop": round(self._t_loop, 1),
                         },
                         "cmd": bool(self._t_cmd),
+                        "locked": self._locked,
                     }
                 )
                 + "\n"

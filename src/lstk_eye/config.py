@@ -160,12 +160,22 @@ class ArmConfig(BaseModel):
     # Goals are absolute: measured joint angle + gain * angular error seen
     # in the frame (see arm/aim.py). gain < 1 damps FOV/latency mismatch;
     # max_step_deg bounds a single command; the deadband stops hunting.
-    gain: float = 0.9
-    max_step_deg: float = 25.0
-    deadband_deg: float = 1.2
-    # Inside this many degrees of the target the step is eased (snap fast
-    # from afar, land softly).
-    ease_deg: float = 4.0
+    gain: float = 0.95
+    max_step_deg: float = 40.0
+    deadband_deg: float = 0.8
+    # Inside this many degrees of the target the step is eased. 0 = off:
+    # the lock zone below provides the stability instead.
+    ease_deg: float = 0.0
+    # Snap-lock: while the target center sits within lock_frac of its own
+    # box size from the frame center the arm holds dead still ("locked");
+    # it re-aims only once the target leaves unlock_ratio times that zone.
+    # Turret-style: no creeping on a standing person, one fast move when
+    # they step away.
+    lock_frac_x: float = 0.35
+    lock_frac_y: float = 0.30
+    lock_min: float = 0.05  # zone half-size floor (fraction of frame)
+    lock_max: float = 0.20
+    unlock_ratio: float = 1.6
     # The frame was exposed this long before the loop sees it: the joint
     # pose it is paired with is looked up that far back in time.
     camera_latency_s: float = 0.08
@@ -195,8 +205,8 @@ class ArmConfig(BaseModel):
     # velocity/acceleration limits (deg/s, deg/s^2) shape every move into a
     # smooth ramp - fast from afar, gentle on arrival, never a reversal on
     # detector jitter.
-    traj_v_max: float = 240.0
-    traj_a_max: float = 900.0
+    traj_v_max: float = 400.0
+    traj_a_max: float = 4000.0
     # Lead compensation: aim where the target will be after this long
     # (camera + servo latency), from its estimated angular velocity. Off by
     # default: in closed-loop simulation the estimate added wobble without
@@ -216,6 +226,8 @@ class ModesConfig(BaseModel):
         default_factory=lambda: [
             "protect me", "protect", "guard me", "guard mode",
             "защити", "защищай", "защита", "охраняй", "охрана",
+            # English said by a Russian speaker, transcribed in Cyrillic
+            "протект", "протекшн", "гард",
         ]
     )
     headaim_phrases: list[str] = Field(

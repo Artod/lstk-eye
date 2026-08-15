@@ -26,6 +26,8 @@ class Target:
     # For overlays: boxes (normalized x, y, w, h) with a flag whether each is
     # the one being tracked.
     boxes: tuple[tuple[float, float, float, float, bool], ...] = field(default_factory=tuple)
+    # Normalized (w, h) of the tracked object - sizes the lock zone.
+    size: tuple[float, float] | None = None
 
 
 class TargetSource(ABC):
@@ -46,7 +48,7 @@ class PersonTargetSource(TargetSource):
 
     name = "person"
 
-    def __init__(self, detector: PersonDetector, hold_s: float = 1.5, smooth: float = 0.5):
+    def __init__(self, detector: PersonDetector, hold_s: float = 1.5, smooth: float = 0.7):
         self._det = detector
         self._locked_id: int | None = None
         self._last: Target | None = None
@@ -82,7 +84,7 @@ class PersonTargetSource(TargetSource):
             cx, cy = a * cx + (1 - a) * self._ema[0], a * cy + (1 - a) * self._ema[1]
         self._ema = (cx, cy)
         boxes = tuple((d.x, d.y, d.w, d.h, d is chosen) for d in dets)
-        self._last = Target(x=cx, y=cy, label="person", boxes=boxes)
+        self._last = Target(x=cx, y=cy, label="person", boxes=boxes, size=(chosen.w, chosen.h))
         self._last_seen = now
         return self._last
 

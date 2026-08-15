@@ -19,6 +19,7 @@ import logging
 import threading
 import time
 import uuid
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -56,6 +57,19 @@ from lstk_eye.protocol.messages import (
 from lstk_eye.storage import RunStore
 
 log = logging.getLogger(__name__)
+
+
+def _save_ask(wav: bytes, transcript: str) -> None:
+    """Keep every voice request (audio + what STT made of it) for tuning:
+    'it did not understand me' is debuggable only with the recording."""
+    try:
+        d = Path("runs/asks")
+        d.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        (d / f"{stamp}.wav").write_bytes(wav)
+        (d / f"{stamp}.txt").write_text(transcript + "\n")
+    except OSError:
+        log.debug("could not save ask", exc_info=True)
 
 PHOTO_TTL_S = 120.0
 MAX_PHOTOS = 5
@@ -319,6 +333,9 @@ class DeviceSession:
 
     def _ask_locked(self, wav: bytes, text: str | None) -> AskResponse:
         question = text if text is not None else self._rt.stt.transcribe(wav).text
+        log.info("[%s] heard %r", self.device_id, question)
+        if wav:
+            _save_ask(wav, question)
         # Punctuation- or emoji-only transcripts are as empty as silence.
         empty = not question.strip() or not normalize_words(question)
 
