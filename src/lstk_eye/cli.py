@@ -63,7 +63,7 @@ def serve(
     console.print(f"[bold]lstk-eye[/] v{__version__}  profile=[cyan]{cfg.profile}[/]")
     console.print(
         f"backends: stt=[cyan]{cfg.stt.backend}[/] segmenter=[cyan]{cfg.segmenter.backend}[/] "
-        f"planner=[cyan]{cfg.planner.backend}[/] ({cfg.planner.model})"
+        f"planner=[cyan]{cfg.planner.backend}[/] ({cfg.planner.model or 'default'})"
     )
     console.print(f"listening on http://{cfg.server.host}:{cfg.server.port}")
     uvicorn.run(create_app(cfg), host=cfg.server.host, port=cfg.server.port, log_level="info")
@@ -141,7 +141,7 @@ def demo(
     marked = overlay_marks(frame, masks)
     (out_dir / "marked.png").write_bytes(encode_png(marked))
 
-    console.print(f"planning with [cyan]{cfg.planner.backend}[/] ({cfg.planner.model})...")
+    console.print(f"planning with [cyan]{cfg.planner.backend}[/] ({cfg.planner.model or 'default'})...")
     planner = factories.create_planner(cfg)
     plan = planner.plan(encode_png(marked), question, masks)
 

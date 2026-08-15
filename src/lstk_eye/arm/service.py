@@ -105,6 +105,7 @@ class ArmService:
         self._written: tuple[float, float] | None = None
         self._locked = False
         self._lock_streak = 0
+        self._pursued = False  # one edge-pursuit step per loss
         bus.set_torque(True)
         bus.write_goals(dict(start))
         log.info(
@@ -301,6 +302,7 @@ class ArmService:
         self._t_cmd = 0.0
         if target is not None and fresh:
             self._last_target_ts = now
+            self._pursued = False
             m_pan, m_tilt = self._pose_at(ts - self._cfg.camera_latency_s)
             if self._settled() and not self._in_lock_zone(target, m_pan, m_tilt):
                 tx, ty = self._with_lead(m_pan, m_tilt, target.x, target.y, ts)
@@ -310,6 +312,29 @@ class ArmService:
                 self._t_cmd = 1.0
         elif target is not None:
             pass  # holding the last decision until the camera refreshes
+        elif (
+            source is not None
+            and self._last_target is not None
+            and not self._pursued
+            and self._cfg.pursue_deg > 0
+        ):
+            # Just lost it. If it went out through an edge, take one step
+            # that way - a crouch drops the person below the gun, a side
+            # step takes them out of the 60 degree view; one nudge usually
+            # brings them back in frame.
+            lt = self._last_target
+            dx, dy = lt.x - 0.5, lt.y - 0.5
+            cfg = self._cfg
+            if abs(dx) > cfg.pursue_edge or abs(dy) > cfg.pursue_edge:
+                pan = self._aim.pan + (cfg.pan_sign * cfg.pursue_deg * (1 if dx > 0 else -1) if abs(dx) > cfg.pursue_edge else 0.0)
+                tilt = self._aim.tilt + (cfg.tilt_sign * cfg.pursue_deg * (1 if dy > 0 else -1) if abs(dy) > cfg.pursue_edge else 0.0)
+                lp, ltl = self._aim.cfg.pan_limits, self._aim.cfg.tilt_limits
+                self._aim.pan = min(max(pan, lp[0]), lp[1])
+                self._aim.tilt = min(max(tilt, ltl[0]), ltl[1])
+                log.info("arm: target left through an edge - pursuing (%.0f, %.0f)", self._aim.pan, self._aim.tilt)
+            self._pursued = True
+            self._locked = False
+            self._lock_streak = 0
         elif (
             source is not None
             and self._cfg.return_home_s > 0

@@ -457,7 +457,9 @@ def test_service_skips_the_source_on_an_unchanged_frame():
 
 
 def test_service_glides_home_after_the_target_is_gone():
-    det = MockPersonDetector([_person(0.95, 0.5, 0.2, 0.5, 1)])
+    # Target well inside the frame (not at an edge): losing it means hold,
+    # then walk home - no edge pursuit.
+    det = MockPersonDetector([_person(0.7, 0.5, 0.2, 0.5, 1)])
     svc, _, cam = _service(return_home_s=0.5, max_step_deg=8.0)
     svc.set_source(PersonTargetSource(det, hold_s=0.0))
 
@@ -475,7 +477,7 @@ def test_service_glides_home_after_the_target_is_gone():
     svc.tick(now=101.0)
     home_step = svc.status().pan
     assert 0 <= home_step < away, "past return_home_s the arm walks back to rest"
-    assert away - home_step == pytest.approx(8.0 / 4)
+    assert away - home_step == pytest.approx(2.0)
 
     for i in range(20):
         cam.push(_frame())
@@ -558,3 +560,23 @@ def test_person_source_does_not_jump_to_a_stranger_while_holding(monkeypatch):
     clock.t += 0.04
     assert src.target(_frame()).x == pytest.approx(0.52, abs=0.02)
     assert src._locked_id == 7
+
+
+def test_service_pursues_a_target_that_left_through_an_edge():
+    """A person crouching below the gun leaves through the bottom edge: the
+    arm takes one step down (tilt_sign -1 => negative tilt) before it would
+    give up and go home."""
+    det = MockPersonDetector([_person(0.5, 0.9, 0.2, 0.3, 1)])
+    svc, _, cam = _service(return_home_s=5.0, pursue_deg=15.0)
+    svc.set_source(PersonTargetSource(det, hold_s=0.0))
+    cam.push(_frame())
+    svc.tick(now=100.0)
+    tilt_before = svc.status().tilt
+
+    det.detections = []
+    cam.push(_frame())
+    svc.tick(now=100.05)
+    assert svc.status().tilt == pytest.approx(tilt_before - 15.0), "one pursuit step downward"
+    cam.push(_frame())
+    svc.tick(now=100.1)
+    assert svc.status().tilt == pytest.approx(tilt_before - 15.0), "only ONE step per loss"

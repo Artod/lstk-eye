@@ -339,3 +339,114 @@ def test_locate_honest_not_visible():
     planner = AnthropicPlanner(PlannerConfig(), client=types.SimpleNamespace(messages=fake))
     res = planner.locate(np.zeros((480, 640, 3), dtype=np.uint8), "find the tulip")
     assert not res.found and res.label == "tulip"
+
+
+# --- provider abstraction: gemini / openai-compatible share the base flow ----
+
+
+class _GeminiFake:
+    """Mimics google-genai's client.models.generate_content(...) surface."""
+
+    def __init__(self, outputs):
+        self.outputs = list(outputs)
+        self.calls = []
+
+        def generate_content(**kwargs):
+            self.calls.append(kwargs)
+            out = self.outputs.pop(0)
+            return SimpleNamespace(parsed=out, text=out.model_dump_json())
+
+        self.models = SimpleNamespace(generate_content=generate_content)
+
+
+class _OpenAIFake:
+    """Mimics client.chat.completions.create(...) returning raw text."""
+
+    def __init__(self, texts):
+        self.texts = list(texts)
+        self.calls = []
+
+        def create(**kwargs):
+            self.calls.append(kwargs)
+            content = self.texts.pop(0)
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content=content))]
+            )
+
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=create))
+
+
+def test_gemini_planner_plan_uses_shared_validation():
+    pytest.importorskip("google.genai")
+    from lstk_eye.pipeline.planner.gemini_planner import GeminiPlanner
+
+    marks = [make_mask(1, 0.1), make_mask(2, 0.2)]
+    fake = _GeminiFake([_PlanOut(steps=[_StepOut(label="Red probe here", mark_id=2),
+                                        _StepOut(label="Bogus", mark_id=99)])])
+    planner = GeminiPlanner(PlannerConfig(backend="gemini"), client=fake)
+    plan = planner.plan(PNG, QUESTION, marks)
+    assert [s.mark_id for s in plan.steps] == [2, None], "unknown marks drop to text-only"
+    assert fake.calls[0]["model"] == "gemini-2.5-flash", "backend default model"
+    cfg = fake.calls[0]["config"]
+    assert cfg.response_mime_type == "application/json"
+
+
+def test_gemini_locate_runs_the_shared_zoom_loop():
+    pytest.importorskip("google.genai")
+    import numpy as np
+
+    from lstk_eye.pipeline.planner.gemini_planner import GeminiPlanner
+    from lstk_eye.pipeline.planner.vision_base import _LocateOut
+
+    fake = _GeminiFake([
+        _LocateOut(status="zoom", label="pin", zoom_x=0.5, zoom_y=0.5, zoom_w=0.4, zoom_h=0.4),
+        _LocateOut(status="found", label="pin", x=0.5, y=0.5, box_w=0.25, box_h=0.25),
+    ])
+    planner = GeminiPlanner(PlannerConfig(backend="gemini", model="gemini-x"), client=fake)
+    res = planner.locate(np.zeros((480, 640, 3), dtype=np.uint8), "find the pin")
+    assert res.found and res.point == pytest.approx((0.7, 0.7))
+    assert res.bbox[2] == pytest.approx(0.1)
+    assert len(fake.calls) == 2 and fake.calls[1]["model"] == "gemini-x"
+
+
+def test_openai_compatible_planner_parses_fenced_json_from_local_servers():
+    pytest.importorskip("openai")
+    from lstk_eye.pipeline.planner.openai_planner import OpenAIPlanner
+
+    marks = [make_mask(1, 0.1)]
+    fake = _OpenAIFake([
+        'Sure! ```json\n{"steps": [{"label": "Black probe here", "mark_id": 1}], "summary": "ok"}\n```'
+    ])
+    cfg = PlannerConfig(backend="openai", base_url="http://localhost:11434/v1", model="llava")
+    plan = OpenAIPlanner(cfg, client=fake).plan(PNG, QUESTION, marks)
+    assert plan.steps[0].label == "Black probe here" and plan.steps[0].mark_id == 1
+    call = fake.calls[0]
+    assert call["model"] == "llava"
+    assert call["response_format"]["type"] == "json_schema"
+    assert call["messages"][0]["role"] == "system"
+    assert call["messages"][-1]["content"][0]["image_url"]["url"].startswith("data:image/png;base64,")
+
+
+def test_openai_compatible_planner_rejects_non_json():
+    pytest.importorskip("openai")
+    from lstk_eye.pipeline.planner.openai_planner import OpenAIPlanner
+
+    fake = _OpenAIFake(["I cannot see the image."])
+    with pytest.raises(PlanningError):
+        OpenAIPlanner(PlannerConfig(backend="openai"), client=fake).plan(PNG, QUESTION, [make_mask(1, 0.1)])
+
+
+def test_planner_factory_knows_every_backend():
+    from lstk_eye.config import AppConfig
+    from lstk_eye.pipeline.factories import create_planner
+
+    for backend in ("anthropic", "gemini", "openai", "mock"):
+        cfg = AppConfig(planner=PlannerConfig(backend=backend))
+        try:
+            planner = create_planner(cfg)
+        except Exception as e:  # missing optional SDK is a clear DependencyError
+            from lstk_eye.errors import DependencyError
+
+            assert isinstance(e, DependencyError), (backend, e)
+            continue
+        assert planner is not None

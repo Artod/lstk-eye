@@ -66,6 +66,24 @@ def create_planner(cfg: AppConfig) -> Planner:
         from lstk_eye.pipeline.planner.anthropic_planner import AnthropicPlanner
 
         return AnthropicPlanner(cfg.planner)
+    if backend == "gemini":
+        try:
+            from lstk_eye.pipeline.planner.gemini_planner import GeminiPlanner
+        except ImportError as e:
+            raise DependencyError(
+                "google-genai is not installed (needed for planner.backend=gemini)",
+                install_hint='pip install "lstk-eye[gemini]"',
+            ) from e
+        return GeminiPlanner(cfg.planner)
+    if backend == "openai":
+        try:
+            from lstk_eye.pipeline.planner.openai_planner import OpenAIPlanner
+        except ImportError as e:
+            raise DependencyError(
+                "openai is not installed (needed for planner.backend=openai)",
+                install_hint='pip install "lstk-eye[openai]"',
+            ) from e
+        return OpenAIPlanner(cfg.planner)
     if backend == "claude-cli":
         from lstk_eye.pipeline.planner.claude_cli import ClaudeCliPlanner
 

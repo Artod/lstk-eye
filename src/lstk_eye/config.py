@@ -80,9 +80,22 @@ class SegmenterConfig(BaseModel):
 
 
 class PlannerConfig(BaseModel):
-    backend: Literal["anthropic", "claude-cli", "mock"] = "anthropic"
-    model: str = "claude-opus-5"
-    # "low" keeps the perception calls snappy; pointing quality holds up.
+    """Vision LLM behind planning and pointing. Backends share one flow
+    (pipeline/planner/vision_base.py); each adds only its API call:
+    anthropic | gemini | openai (any OpenAI-compatible server: vLLM, Ollama,
+    LM Studio - set base_url) | claude-cli | mock."""
+
+    backend: Literal["anthropic", "gemini", "openai", "claude-cli", "mock"] = "anthropic"
+    # Empty = the backend's default (claude-opus-5 / gemini-2.5-flash /
+    # gpt-4o-mini).
+    model: str = ""
+    # API key override; normally left empty so the SDK reads its env var
+    # (ANTHROPIC_API_KEY / GEMINI_API_KEY / OPENAI_API_KEY).
+    api_key: str = ""
+    # Custom endpoint (on-prem OpenAI-compatible server, proxies).
+    base_url: str = ""
+    # Anthropic only. "low" keeps the perception calls snappy; pointing
+    # quality holds up.
     effort: Literal["low", "medium", "high", "xhigh", "max"] = "low"
     max_tokens: int = 8000
     max_steps: int = 7
@@ -192,6 +205,11 @@ class ArmConfig(BaseModel):
     # Seconds without a target before the arm glides back to its rest pose
     # (0 disables the return: lost target = hold still where it last looked).
     return_home_s: float = 2.0
+    # Edge pursuit: a target that left THROUGH a frame edge (crouched below
+    # the gun, stepped out sideways) is followed with one step of this many
+    # degrees in the exit direction before giving up.
+    pursue_edge: float = 0.30  # |x-0.5| or |y-0.5| beyond this counts as "at the edge"
+    pursue_deg: float = 15.0
     loop_hz: float = 30.0
     # Recorded stances (degrees per joint). ready = the aiming stance a mode
     # rises into (the aim cone is centered on it); sleep = the parked stance
