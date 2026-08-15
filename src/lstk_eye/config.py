@@ -172,6 +172,8 @@ class ArmConfig(BaseModel):
     # the target drifts more than lock_out_frac of its own box size from
     # center -> one fast re-aim to dead center, then lock again. A standing
     # person's box jitter never moves the arm; a step does.
+    # EMA weight of the newest detection in the aim point (1.0 = raw).
+    target_smooth: float = 0.7
     lock_in: float = 0.015
     lock_in_frames: int = 3
     lock_out_frac_x: float = 0.25
@@ -216,7 +218,7 @@ class ArmConfig(BaseModel):
     lead_s: float = 0.0
     detector_model: str = "yolo11n.pt"
     detector_imgsz: int = 480
-    detector_conf: float = 0.4
+    detector_conf: float = 0.55
 
 
 class ModesConfig(BaseModel):

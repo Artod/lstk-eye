@@ -264,7 +264,9 @@ def test_person_source_picks_the_largest_box():
 def test_person_source_keeps_the_locked_track_when_a_bigger_one_walks_in():
     small, big = _person(0.2, 0.5, 0.1, 0.2, 1), _person(0.8, 0.5, 0.4, 0.8, 2)
     det = MockPersonDetector([small])
-    src = PersonTargetSource(det)
+    # hold_s=0: no dropout hold, so the takeover below is immediate (with a
+    # hold the source keeps the last aim rather than jumping to a stranger).
+    src = PersonTargetSource(det, hold_s=0.0)
     assert src.target(_frame()).x == pytest.approx(0.2)
 
     det.detections = [small, big]
@@ -537,3 +539,22 @@ def test_factory_returns_no_arm_when_disabled(tmp_path):
     cfg = _cfg(tmp_path)
     assert cfg.arm.backend == "none"
     assert create_arm_service(cfg) is None
+
+
+def test_person_source_does_not_jump_to_a_stranger_while_holding(monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(targets_mod, "time", clock)
+    me, chair = _person(0.5, 0.5, 0.2, 0.5, 1), _person(0.15, 0.7, 0.12, 0.2, 2)
+    det = MockPersonDetector([me, chair])
+    src = PersonTargetSource(det, hold_s=1.5)
+    assert src.target(_frame()).x == pytest.approx(0.5)
+    # My detection blinks out for one frame; the false positive stays.
+    det.detections = [chair]
+    clock.t += 0.04
+    held = src.target(_frame())
+    assert held.x == pytest.approx(0.5), "a one-frame dropout must not swing the arm to the chair"
+    # I come back with a NEW track id (tracker re-issued it): overlap wins.
+    det.detections = [_person(0.52, 0.5, 0.2, 0.5, 7), chair]
+    clock.t += 0.04
+    assert src.target(_frame()).x == pytest.approx(0.52, abs=0.02)
+    assert src._locked_id == 7

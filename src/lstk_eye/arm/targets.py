@@ -41,6 +41,14 @@ class TargetSource(ABC):
         return ""
 
 
+def _iou(a: Detection, b: Detection) -> float:
+    x0, y0 = max(a.x, b.x), max(a.y, b.y)
+    x1, y1 = min(a.x + a.w, b.x + b.w), min(a.y + a.h, b.y + b.h)
+    inter = max(0.0, x1 - x0) * max(0.0, y1 - y0)
+    union = a.area + b.area - inter
+    return inter / union if union > 0 else 0.0
+
+
 class PersonTargetSource(TargetSource):
     """Aim at a person. Lock-on policy: keep following the tracked id while
     it is visible; otherwise pick the largest (nearest) person. The aim point
@@ -48,10 +56,18 @@ class PersonTargetSource(TargetSource):
 
     name = "person"
 
-    def __init__(self, detector: PersonDetector, hold_s: float = 1.5, smooth: float = 0.7):
+    def __init__(
+        self,
+        detector: PersonDetector,
+        hold_s: float = 1.5,
+        smooth: float = 0.7,
+        min_area: float = 0.01,
+    ):
         self._det = detector
         self._locked_id: int | None = None
         self._last: Target | None = None
+        self._last_box: Detection | None = None
+        self._min_area = min_area  # boxes below this fraction of frame are noise
         self._last_seen = 0.0
         self._hold_s = hold_s
         # EMA on the aim point: detector box jitter must not reach the servo.
@@ -60,24 +76,35 @@ class PersonTargetSource(TargetSource):
         self.count = 0
 
     def target(self, frame_bgr: np.ndarray) -> Target | None:
-        dets = self._det.detect(frame_bgr)
+        dets = [d for d in self._det.detect(frame_bgr) if d.area >= self._min_area]
         self.count = len(dets)
         now = time.monotonic()
-        if not dets:
-            # Brief detector dropouts (a blink of occlusion) keep the last
-            # aim rather than freezing and re-acquiring.
-            if self._last is not None and now - self._last_seen < self._hold_s:
-                return self._last
-            self._locked_id = None
-            self._ema = None
-            return None
+        holding = self._last is not None and now - self._last_seen < self._hold_s
         chosen: Detection | None = None
         if self._locked_id is not None:
             chosen = next((d for d in dets if d.track_id == self._locked_id), None)
+        if chosen is None and self._last_box is not None:
+            # The tracker re-issued the id (it does after a blink): the box
+            # overlapping the last one is still the same person.
+            best = max(dets, key=lambda d: _iou(d, self._last_box), default=None)
+            if best is not None and _iou(best, self._last_box) > 0.3:
+                chosen = best
+                self._locked_id = best.track_id
+        if chosen is None and holding:
+            # Our person dropped out for a moment. Do NOT jump to whoever
+            # else is in frame (a jacket on a chair, a passer-by): hold the
+            # last aim until the hold expires.
+            return self._last
         if chosen is None:
+            if not dets:
+                self._locked_id = None
+                self._ema = None
+                self._last_box = None
+                return None
             chosen = max(dets, key=lambda d: d.area)
             self._locked_id = chosen.track_id
             self._ema = None  # a new person is a new aim, not a blend of two
+        self._last_box = chosen
         cx, cy = chosen.center
         if self._ema is not None:
             a = self._smooth

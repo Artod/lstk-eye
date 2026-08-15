@@ -25,7 +25,9 @@ class ProtectMode(Mode):
     def start(self) -> DisplayScene:
         if self.ctx.arm is None:
             return self.scene("no arm", "arm disabled in config")
-        self._source = PersonTargetSource(self._detector_factory())
+        self._source = PersonTargetSource(
+            self._detector_factory(), smooth=self.ctx.cfg.arm.target_smooth
+        )
         self.ctx.arm.set_source(self._source)
         self._last_line = "scanning"
         return self.scene("PROTECT: scanning", _HINT)
