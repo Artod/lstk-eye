@@ -108,3 +108,68 @@ class GazeMatcher:
         x = float(hp[0] / (gray.shape[1]))
         y = float(hp[1] / (gray.shape[0]))
         return GazeMatch(x=x, y=y, inliers=n_inl, local_support=support)
+
+
+class PointTracker:
+    """Fast local tracking of one image point between consecutive arm
+    frames (pyramidal Lucas-Kanade on corners around the point). Runs at
+    camera rate in a few milliseconds; the slow SIFT registration re-anchors
+    it whenever a new eye frame arrives. Standard AR structure: slow global
+    registration + fast local tracking."""
+
+    def __init__(self, win: int = 48, max_corners: int = 40, min_alive: int = 6):
+        self._win = win
+        self._max = max_corners
+        self._min_alive = min_alive
+        self._prev: np.ndarray | None = None
+        self._pts: np.ndarray | None = None  # Nx1x2 float32
+        self._offsets: np.ndarray | None = None  # Nx2: point - corner
+        self.point: tuple[float, float] | None = None  # pixels in the tracked frame
+
+    def reset(self, gray: np.ndarray, point_px: tuple[float, float]) -> bool:
+        h, w = gray.shape[:2]
+        x, y = point_px
+        x0, y0 = int(max(x - self._win, 0)), int(max(y - self._win, 0))
+        x1, y1 = int(min(x + self._win, w)), int(min(y + self._win, h))
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            self._pts = None
+            return False
+        roi = gray[y0:y1, x0:x1]
+        corners = cv2.goodFeaturesToTrack(roi, self._max, 0.01, 4)
+        if corners is None or len(corners) < self._min_alive:
+            self._pts = None
+            return False
+        corners = corners.astype(np.float32) + np.float32([x0, y0])
+        self._pts = corners.reshape(-1, 1, 2)
+        self._offsets = np.float32([x, y]) - self._pts.reshape(-1, 2)
+        self._prev = gray
+        self.point = (float(x), float(y))
+        return True
+
+    @property
+    def alive(self) -> bool:
+        return self._pts is not None and self.point is not None
+
+    def update(self, gray: np.ndarray) -> tuple[float, float] | None:
+        if not self.alive or self._prev is None:
+            return None
+        nxt, st, _ = cv2.calcOpticalFlowPyrLK(
+            self._prev, gray, self._pts, None, winSize=(21, 21), maxLevel=3,
+            criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 20, 0.03),
+        )
+        if nxt is None:
+            self._pts = None
+            return None
+        ok = st.reshape(-1) == 1
+        if ok.sum() < self._min_alive:
+            self._pts = None
+            return None
+        nxt = nxt[ok]
+        offs = self._offsets[ok]
+        # Each surviving corner votes for where the point went; the median
+        # ignores corners that latched onto something else.
+        votes = nxt.reshape(-1, 2) + offs
+        px, py = float(np.median(votes[:, 0])), float(np.median(votes[:, 1]))
+        self._pts, self._offsets, self._prev = nxt, offs, gray
+        self.point = (px, py)
+        return self.point

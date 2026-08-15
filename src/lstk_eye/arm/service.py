@@ -323,11 +323,30 @@ class ArmService:
             # step takes them out of the 60 degree view; one nudge usually
             # brings them back in frame.
             lt = self._last_target
-            dx, dy = lt.x - 0.5, lt.y - 0.5
             cfg = self._cfg
-            if abs(dx) > cfg.pursue_edge or abs(dy) > cfg.pursue_edge:
-                pan = self._aim.pan + (cfg.pan_sign * cfg.pursue_deg * (1 if dx > 0 else -1) if abs(dx) > cfg.pursue_edge else 0.0)
-                tilt = self._aim.tilt + (cfg.tilt_sign * cfg.pursue_deg * (1 if dy > 0 else -1) if abs(dy) > cfg.pursue_edge else 0.0)
+            # Which edge did it leave through? The tracked BOX touching an
+            # edge is the reliable sign (a crouching person keeps a mid-frame
+            # center while the box runs off the bottom); the center itself
+            # is the fallback when there is no box.
+            box = next((b for b in lt.boxes if b[4]), None)
+            sx = sy = 0
+            if box is not None:
+                bx, by, bw, bh = box[:4]
+                if bx <= 0.03:
+                    sx = -1
+                elif bx + bw >= 0.97:
+                    sx = 1
+                if by <= 0.03:
+                    sy = -1
+                elif by + bh >= 0.97:
+                    sy = 1
+            if sx == 0 and sy == 0:
+                dx, dy = lt.x - 0.5, lt.y - 0.5
+                sx = (1 if dx > 0 else -1) if abs(dx) > cfg.pursue_edge else 0
+                sy = (1 if dy > 0 else -1) if abs(dy) > cfg.pursue_edge else 0
+            if sx or sy:
+                pan = self._aim.pan + cfg.pan_sign * cfg.pursue_deg * sx
+                tilt = self._aim.tilt + cfg.tilt_sign * cfg.pursue_deg * sy
                 lp, ltl = self._aim.cfg.pan_limits, self._aim.cfg.tilt_limits
                 self._aim.pan = min(max(pan, lp[0]), lp[1])
                 self._aim.tilt = min(max(tilt, ltl[0]), ltl[1])

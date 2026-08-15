@@ -209,7 +209,7 @@ class ArmConfig(BaseModel):
     # the gun, stepped out sideways) is followed with one step of this many
     # degrees in the exit direction before giving up.
     pursue_edge: float = 0.30  # |x-0.5| or |y-0.5| beyond this counts as "at the edge"
-    pursue_deg: float = 15.0
+    pursue_deg: float = 20.0
     loop_hz: float = 30.0
     # Recorded stances (degrees per joint). ready = the aiming stance a mode
     # rises into (the aim cone is centered on it); sleep = the parked stance

@@ -30,6 +30,9 @@ class _Clock:
     def monotonic(self) -> float:
         return self.t
 
+    def perf_counter(self) -> float:
+        return self.t
+
 
 def _aim_cfg(**kw) -> AimConfig:
     base = dict(
@@ -580,3 +583,18 @@ def test_service_pursues_a_target_that_left_through_an_edge():
     cam.push(_frame())
     svc.tick(now=100.1)
     assert svc.status().tilt == pytest.approx(tilt_before - 15.0), "only ONE step per loss"
+
+
+def test_service_pursues_by_box_edge_when_the_center_is_mid_frame():
+    """Crouching: the box runs off the bottom edge while its center is still
+    mid-frame - the box edge, not the center, decides the pursuit direction."""
+    det = MockPersonDetector([_person(0.5, 0.55, 0.3, 0.9, 1)])  # box bottom at 1.0
+    svc, _, cam = _service(return_home_s=5.0, pursue_deg=20.0)
+    svc.set_source(PersonTargetSource(det, hold_s=0.0))
+    cam.push(_frame())
+    svc.tick(now=100.0)
+    tilt_before = svc.status().tilt
+    det.detections = []
+    cam.push(_frame())
+    svc.tick(now=100.05)
+    assert svc.status().tilt == pytest.approx(tilt_before - 20.0)

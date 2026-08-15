@@ -12,10 +12,11 @@ import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 
+import cv2
 import numpy as np
 
 from lstk_eye.arm.detect import Detection, PersonDetector
-from lstk_eye.arm.gaze import GazeMatcher
+from lstk_eye.arm.gaze import GazeMatcher, PointTracker
 
 
 @dataclass(frozen=True)
@@ -131,7 +132,13 @@ class GazeTargetSource(TargetSource):
 
     name = "gaze"
 
-    def __init__(self, matcher: GazeMatcher, gaze_xy: tuple[float, float], stale_s: float = 1.5):
+    def __init__(
+        self,
+        matcher: GazeMatcher,
+        gaze_xy: tuple[float, float],
+        stale_s: float = 1.5,
+        tracker: PointTracker | None = None,
+    ):
         self._matcher = matcher
         self._gaze = gaze_xy
         self._lock = threading.Lock()
@@ -139,29 +146,69 @@ class GazeTargetSource(TargetSource):
         self._stale_s = stale_s
         self.last_inliers = 0
         self.eye_frames = 0
+        # Two rates: SIFT registration whenever a NEW eye frame arrives
+        # (a few Hz over WiFi), Lucas-Kanade tracking of the registered
+        # point on every arm frame in between (camera rate, milliseconds).
+        self._tracker = tracker or PointTracker()
+        self._eye_version = 0
+        self._registered_version = -1
+        self.mode = "idle"  # idle | registered | tracking - for status/telemetry
+        self.last_ms = 0.0
 
     def set_eye_frame(self, gray: np.ndarray) -> None:
         with self._lock:
             if self._matcher.set_eye_frame(gray):
                 self._eye_ts = time.monotonic()
                 self.eye_frames += 1
+                self._eye_version += 1
 
     def target(self, frame_bgr: np.ndarray) -> Target | None:
+        t0 = time.perf_counter()
+        try:
+            return self._target(frame_bgr)
+        finally:
+            self.last_ms = (time.perf_counter() - t0) * 1000
+
+    def _target(self, frame_bgr: np.ndarray) -> Target | None:
         with self._lock:
             if not self._matcher.has_eye_frame:
                 self.last_inliers = 0
+                self.mode = "idle"
                 return None
             if time.monotonic() - self._eye_ts > self._stale_s:
                 # The glasses stopped streaming (session ended, WiFi hiccup):
                 # hold rather than chase a frozen picture.
                 self.last_inliers = 0
+                self.mode = "idle"
                 return None
-            m = self._matcher.locate(frame_bgr, self._gaze)
-        if m is None:
-            self.last_inliers = 0
+            need_register = self._eye_version != self._registered_version or not self._tracker.alive
+            gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY) if frame_bgr.ndim == 3 else frame_bgr
+            h, w = gray.shape[:2]
+            if need_register:
+                m = self._matcher.locate(frame_bgr, self._gaze)
+                if m is None:
+                    # Registration failed on this frame: keep tracking the
+                    # previous anchor if we still have one.
+                    if self._tracker.alive:
+                        p = self._tracker.update(gray)
+                        if p is not None:
+                            self.mode = "tracking"
+                            return Target(x=p[0] / w, y=p[1] / h, label="gaze")
+                    self.last_inliers = 0
+                    self.mode = "idle"
+                    return None
+                self.last_inliers = m.inliers
+                self._registered_version = self._eye_version
+                self._tracker.reset(gray, (m.x * w, m.y * h))
+                self.mode = "registered"
+                return Target(x=m.x, y=m.y, label="gaze")
+            p = self._tracker.update(gray)
+        if p is None:
+            # Lost the local track; next tick re-registers.
+            self.mode = "registered"
             return None
-        self.last_inliers = m.inliers
-        return Target(x=m.x, y=m.y, label="gaze")
+        self.mode = "tracking"
+        return Target(x=p[0] / w, y=p[1] / h, label="gaze")
 
     def status(self) -> str:
         if self.eye_frames == 0:
