@@ -104,6 +104,7 @@ class ArmService:
         self._lead_tilt = Lead()
         self._written: tuple[float, float] | None = None
         self._locked = False
+        self._lock_streak = 0
         bus.set_torque(True)
         bus.write_goals(dict(start))
         log.info(
@@ -174,6 +175,7 @@ class ArmService:
             self._lead_tilt.reset()
             self._written = None
             self._locked = False
+            self._lock_streak = 0
             self._stance_len = 0.0
             return
         self._stance_t0 = time.monotonic()
@@ -348,13 +350,19 @@ class ArmService:
         """Snap-lock with hysteresis: True while the arm should hold still."""
         cfg = self._cfg
         w, h = target.size if target.size else (0.0, 0.0)
-        rx = min(max(cfg.lock_frac_x * w, cfg.lock_min), cfg.lock_max)
-        ry = min(max(cfg.lock_frac_y * h, cfg.lock_min), cfg.lock_max)
+        out_x = min(max(cfg.lock_out_frac_x * w, cfg.lock_out_min), cfg.lock_out_max)
+        out_y = min(max(cfg.lock_out_frac_y * h, cfg.lock_out_min), cfg.lock_out_max)
         ex, ey = abs(target.x - 0.5), abs(target.y - 0.5)
         if self._locked:
-            if ex > rx * cfg.unlock_ratio or ey > ry * cfg.unlock_ratio:
+            if ex > out_x or ey > out_y:
                 self._locked = False
-        elif ex <= rx and ey <= ry:
+                self._lock_streak = 0
+            return True
+        if ex <= cfg.lock_in and ey <= cfg.lock_in:
+            self._lock_streak += 1
+        else:
+            self._lock_streak = 0
+        if self._lock_streak >= cfg.lock_in_frames:
             self._locked = True
             # Freeze ON the target: the goal becomes the target's absolute
             # angle as seen from the pose the frame was taken at (full

@@ -166,16 +166,18 @@ class ArmConfig(BaseModel):
     # Inside this many degrees of the target the step is eased. 0 = off:
     # the lock zone below provides the stability instead.
     ease_deg: float = 0.0
-    # Snap-lock: while the target center sits within lock_frac of its own
-    # box size from the frame center the arm holds dead still ("locked");
-    # it re-aims only once the target leaves unlock_ratio times that zone.
-    # Turret-style: no creeping on a standing person, one fast move when
-    # they step away.
-    lock_frac_x: float = 0.35
-    lock_frac_y: float = 0.30
-    lock_min: float = 0.05  # zone half-size floor (fraction of frame)
-    lock_max: float = 0.20
-    unlock_ratio: float = 1.6
+    # Snap-lock, Schmitt-trigger style. ENTER: the aim is on the target's
+    # center within lock_in (fraction of frame, ~detector jitter) for
+    # lock_in_frames consecutive frames -> the arm holds dead still. EXIT:
+    # the target drifts more than lock_out_frac of its own box size from
+    # center -> one fast re-aim to dead center, then lock again. A standing
+    # person's box jitter never moves the arm; a step does.
+    lock_in: float = 0.015
+    lock_in_frames: int = 3
+    lock_out_frac_x: float = 0.25
+    lock_out_frac_y: float = 0.25
+    lock_out_min: float = 0.04
+    lock_out_max: float = 0.20
     # The frame was exposed this long before the loop sees it: the joint
     # pose it is paired with is looked up that far back in time.
     camera_latency_s: float = 0.08
