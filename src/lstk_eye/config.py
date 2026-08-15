@@ -202,6 +202,9 @@ class ArmConfig(BaseModel):
     stance_s: float = 1.8
     detector: Literal["yolo", "mock"] = "yolo"
     detector_device: str = "auto"  # auto = mps on Apple silicon, else cpu
+    # Pose gating: a box needs this many confident face/torso keypoints to
+    # count as a person (kills coats on hooks and plaids on chairs).
+    detector_min_keypoints: int = 5
     servo_acceleration: int = 254  # Feetech ACC register (x100 steps/s^2)
     servo_p: int = 16
     servo_d: int = 32
@@ -216,9 +219,9 @@ class ArmConfig(BaseModel):
     # default: in closed-loop simulation the estimate added wobble without
     # reducing lag behind a walking person; kept as a knob to try live.
     lead_s: float = 0.0
-    detector_model: str = "yolo11n.pt"
+    detector_model: str = "yolo11n-pose.pt"
     detector_imgsz: int = 480
-    detector_conf: float = 0.55
+    detector_conf: float = 0.4  # pose keypoints do the false-positive filtering
 
 
 class ModesConfig(BaseModel):

@@ -92,7 +92,8 @@ def create_person_detector(cfg: AppConfig):
             install_hint='pip install "lstk-eye[seg]"',
         ) from e
     return YoloPersonDetector(
-        cfg.arm.detector_model, cfg.arm.detector_imgsz, cfg.arm.detector_conf, cfg.arm.detector_device
+        cfg.arm.detector_model, cfg.arm.detector_imgsz, cfg.arm.detector_conf,
+        cfg.arm.detector_device, min_keypoints=cfg.arm.detector_min_keypoints,
     )
 
 
