@@ -237,14 +237,21 @@ def _wiggle(bus, cfg) -> None:
     import cv2
     import numpy as np
 
+    from lstk_eye.arm.bus import glide
     from lstk_eye.arm.camera import Cv2Camera
 
     cam = Cv2Camera(cfg.arm.camera_index, cfg.arm.camera_width, cfg.arm.camera_height)
     bus.configure()
     bus.set_torque(True)
-    rest = bus.read_positions()
-    bus.write_goals(dict(rest))
+    start = bus.read_positions()
+    bus.write_goals(dict(start))
+    if cfg.arm.ready_pose:
+        # Wiggle from the aiming stance, not from wherever the arm sleeps
+        # (a folded wrist has no room to swing).
+        typer.echo("rising to ready pose...")
+        glide(bus, cfg.arm.ready_pose, seconds=cfg.arm.stance_s)
     time.sleep(0.5)
+    rest = bus.read_positions()
 
     def shift_for(joint: str, delta: float) -> tuple[float, float]:
         f0 = cv2.cvtColor(cam.latest()[0], cv2.COLOR_BGR2GRAY)
@@ -265,6 +272,11 @@ def _wiggle(bus, cfg) -> None:
         sign = 1.0 if comp < 0 else -1.0
         typer.echo(f"{axis}: +6 deg on {joint} shifted image by ({dx:.1f}, {dy:.1f}) px -> {axis}_sign = {sign:+.0f}")
     cam.close()
+    if cfg.arm.sleep_pose:
+        typer.echo("parking...")
+        glide(bus, cfg.arm.sleep_pose, seconds=cfg.arm.stance_s)
+        time.sleep(0.3)
+    bus.set_torque(False)
 
 
 @arm_app.command("relax")

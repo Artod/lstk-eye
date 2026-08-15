@@ -167,6 +167,13 @@ class ArmConfig(BaseModel):
     # (0 disables the return).
     return_home_s: float = 4.0
     loop_hz: float = 30.0
+    # Recorded stances (degrees per joint). ready = the aiming stance a mode
+    # rises into (the aim cone is centered on it); sleep = the parked stance
+    # after "stop". Empty = use whatever pose the arm had at server start.
+    ready_pose: dict[str, float] = Field(default_factory=dict)
+    sleep_pose: dict[str, float] = Field(default_factory=dict)
+    # Seconds for the glide between stances.
+    stance_s: float = 1.8
     detector: Literal["yolo", "mock"] = "yolo"
     detector_model: str = "yolo11n.pt"
     detector_imgsz: int = 480
@@ -260,6 +267,7 @@ class AppConfig(BaseSettings):
                     update={
                         "backend": "none" if self.arm.backend == "none" else "mock",
                         "detector": "mock",
+                        "stance_s": 0.0,  # a simulated arm needs no glide time
                     }
                 ),
                 "debug": self.debug.model_copy(update={"allow_text_ask": True}),

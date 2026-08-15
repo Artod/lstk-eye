@@ -228,6 +228,20 @@ class FeetechArm(ArmBus):
             log.debug("arm port close failed", exc_info=True)
 
 
+def glide(bus: ArmBus, goal: dict[str, float], seconds: float = 2.0, hz: float = 30.0) -> None:
+    """Smoothstep interpolation from the current pose to ``goal`` - the
+    non-loop way to move between stances (CLI, shutdown)."""
+    start = bus.read_positions()
+    if all(abs(start.get(j, g) - g) <= 0.5 for j, g in goal.items()):
+        return
+    steps = max(int(seconds * hz), 1)
+    for i in range(1, steps + 1):
+        k = i / steps
+        e = k * k * (3 - 2 * k)
+        bus.write_goals({j: start.get(j, g) + (g - start.get(j, g)) * e for j, g in goal.items()})
+        time.sleep(1.0 / hz)
+
+
 def wait_settled(bus: ArmBus, goals: dict[str, float], tol_deg: float = 1.5, timeout_s: float = 3.0) -> bool:
     """Block until every goal joint is within tol of its goal (or timeout)."""
     t0 = time.monotonic()

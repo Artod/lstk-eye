@@ -16,7 +16,7 @@ import cv2
 import numpy as np
 
 from lstk_eye.arm.aim import AimConfig, AimController
-from lstk_eye.arm.bus import ArmBus
+from lstk_eye.arm.bus import ArmBus, glide
 from lstk_eye.arm.camera import FrameSource
 from lstk_eye.arm.targets import Target, TargetSource
 from lstk_eye.config import ArmConfig
@@ -54,10 +54,20 @@ class ArmService:
         self._overlay: bytes | None = None
         self._last_tick = 0.0
 
-        # Rest pose = wherever the arm was pointed when the server started.
-        # The wearer poses the arm by hand (torque off) before launch; the
-        # loop steers pan/tilt within a cone around that.
-        self.rest = bus.read_positions()
+        # Rest = the ready stance from config, else wherever the arm was
+        # pointed at server start. The loop steers pan/tilt within a cone
+        # around it; other joints hold the stance.
+        start = bus.read_positions()
+        self.sleep = dict(start)
+        self.sleep.update(cfg.sleep_pose)
+        self.rest = dict(start)
+        self.rest.update(cfg.ready_pose)
+        # Between modes the arm parks in the sleep stance; a mode start
+        # glides it up to ready.
+        self._stance_goal = dict(self.sleep)
+        self._stance_from = dict(start)
+        self._stance_t0 = time.monotonic()
+        self._stance_len = 0.0
         pan0, tilt0 = self.rest[cfg.pan_joint], self.rest[cfg.tilt_joint]
         pan_lim = _cone(pan0, cfg.pan_range_deg, bus.limits(cfg.pan_joint))
         tilt_lim = _cone(tilt0, cfg.tilt_range_deg, bus.limits(cfg.tilt_joint))
@@ -71,7 +81,7 @@ class ArmService:
             pan0, tilt0,
         )
         bus.set_torque(True)
-        bus.write_goals(dict(self.rest))
+        bus.write_goals(dict(start))
         log.info(
             "arm service: rest pan=%.1f tilt=%.1f, pan cone %s, tilt cone %s",
             pan0, tilt0, tuple(round(v, 1) for v in pan_lim), tuple(round(v, 1) for v in tilt_lim),
@@ -84,7 +94,49 @@ class ArmService:
             self._source = source
             self._last_target = None
             self._last_target_ts = 0.0
+            # A mode starting = rise to the ready stance; a mode ending =
+            # park in sleep. Servoing waits until the rise is complete.
+            self._begin_stance(self.rest if source is not None else self.sleep)
         log.info("arm target source -> %s", source.name if source else "none")
+
+    def _begin_stance(self, goal: dict[str, float]) -> None:
+        cur = dict(self._stance_goal)
+        cur[self._cfg.pan_joint] = self._aim.pan
+        cur[self._cfg.tilt_joint] = self._aim.tilt
+        self._stance_from = cur
+        self._stance_goal = dict(goal)
+        moving = any(abs(cur.get(j, g) - g) > 0.5 for j, g in goal.items())
+        if not moving or self._cfg.stance_s <= 0:
+            # Already there (or glides disabled): snap and let the loop
+            # servo immediately.
+            self._bus.write_goals(dict(goal))
+            self._aim.pan = goal.get(self._cfg.pan_joint, self._aim.pan)
+            self._aim.tilt = goal.get(self._cfg.tilt_joint, self._aim.tilt)
+            self._stance_len = 0.0
+            return
+        self._stance_t0 = time.monotonic()
+        self._stance_len = self._cfg.stance_s
+
+    def _stance_step(self, now: float) -> bool:
+        """Advance the stance glide; True while still gliding."""
+        k = min((now - self._stance_t0) / self._stance_len, 1.0) if self._stance_len else 1.0
+        # Smoothstep: eases in and out, reads as deliberate rather than jerky.
+        e = k * k * (3 - 2 * k)
+        goals = {
+            j: self._stance_from.get(j, g) + (g - self._stance_from.get(j, g)) * e
+            for j, g in self._stance_goal.items()
+        }
+        self._bus.write_goals(goals)
+        self._aim.pan = goals.get(self._cfg.pan_joint, self._aim.pan)
+        self._aim.tilt = goals.get(self._cfg.tilt_joint, self._aim.tilt)
+        if k >= 1.0:
+            self._stance_len = 0.0
+            return False
+        return True
+
+    @property
+    def gliding(self) -> bool:
+        return self._stance_len > 0.0
 
     @property
     def source(self) -> TargetSource | None:
@@ -117,6 +169,15 @@ class ArmService:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=2.0)
+        # Park and go limp: a server that exits must not leave the arm
+        # frozen mid-air under torque.
+        try:
+            glide(self._bus, self.sleep, seconds=self._cfg.stance_s)
+            if self._cfg.stance_s > 0:
+                time.sleep(0.3)  # let the servos settle before going limp
+            self._bus.set_torque(False)
+        except Exception:
+            log.warning("arm park on shutdown failed", exc_info=True)
         self._camera.close()
         self._bus.close()
 
@@ -146,6 +207,12 @@ class ArmService:
         frame, ts = got
         with self._lock:
             source = self._source
+            if self._stance_len > 0.0 and self._stance_step(now):
+                # Rising/parking owns the joints; still refresh the overlay
+                # so the stream shows the camera during the move.
+                self._last_frame_ts = ts
+                self._refresh_overlay(frame, None, "rising" if source else "parking")
+                return None
         # A frame the camera has not refreshed yet (loop and camera rates
         # beat against each other) is not "target lost": keep the last
         # decision for status/overlay, but never re-step the servo on it -
@@ -163,26 +230,32 @@ class ArmService:
         elif target is not None:
             pass  # holding the last decision until the camera refreshes
         elif (
-            self._cfg.return_home_s > 0
-            and (source is None or now - self._last_target_ts > self._cfg.return_home_s)
+            source is not None
+            and self._cfg.return_home_s > 0
+            and now - self._last_target_ts > self._cfg.return_home_s
         ):
+            # Target gone for a while: drift back to the ready center. With
+            # no source at all the arm is parked (stance glide) and stays put.
             pan, tilt = self._aim.toward(
                 self.rest[self._cfg.pan_joint], self.rest[self._cfg.tilt_joint],
                 self._cfg.max_step_deg / 4,
             )
             self._bus.write_goals({self._cfg.pan_joint: pan, self._cfg.tilt_joint: tilt})
 
-        overlay = _draw_overlay(frame, target, source.status() if source else "idle")
-        ok, jpg = cv2.imencode(".jpg", overlay, [cv2.IMWRITE_JPEG_QUALITY, 70])
         with self._lock:
             self._last_target = target
             if self._last_tick:
                 self._fps = 0.9 * self._fps + 0.1 * (1.0 / max(now - self._last_tick, 1e-3))
             self._last_tick = now
             self._error = ""
-            if ok:
-                self._overlay = jpg.tobytes()
+            self._refresh_overlay(frame, target, source.status() if source else "idle")
         return target
+
+    def _refresh_overlay(self, frame: np.ndarray, target: Target | None, status: str) -> None:
+        overlay = _draw_overlay(frame, target, status)
+        ok, jpg = cv2.imencode(".jpg", overlay, [cv2.IMWRITE_JPEG_QUALITY, 70])
+        if ok:
+            self._overlay = jpg.tobytes()
 
 
 def _cone(center: float, half_range: float, hard: tuple[float, float]) -> tuple[float, float]:
