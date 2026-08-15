@@ -140,6 +140,7 @@ class VisionPlanner(Planner):
             )
             if not isinstance(out, _LocateOut):
                 raise PlanningError("model output did not match the locate schema")
+            out = _normalize_units(out)
             label = (out.label or label).strip() or "target"
             log.info(
                 "locate round %d: status=%s label=%s xy=(%s, %s) box=(%s, %s) "
@@ -193,6 +194,19 @@ class VisionPlanner(Planner):
         if not steps:
             raise PlanningError("planner returned no usable steps")
         return Plan(steps=steps, summary=out.summary)
+
+
+def _normalize_units(out: _LocateOut) -> _LocateOut:
+    """Coordinates are asked for in 0..1, but some models answer in their
+    native 0..1000 convention (Gemini) - detect and rescale, field by field."""
+    fields = ("x", "y", "box_w", "box_h", "zoom_x", "zoom_y", "zoom_w", "zoom_h")
+    vals = {f: getattr(out, f) for f in fields}
+    if any(v is not None and v > 1.0 for v in vals.values()):
+        for f, v in vals.items():
+            if v is not None and v > 1.0:
+                vals[f] = min(v / 1000.0, 1.0)
+        return out.model_copy(update=vals)
+    return out
 
 
 def b64(data: bytes) -> str:

@@ -386,7 +386,7 @@ def test_gemini_planner_plan_uses_shared_validation():
     planner = GeminiPlanner(PlannerConfig(backend="gemini"), client=fake)
     plan = planner.plan(PNG, QUESTION, marks)
     assert [s.mark_id for s in plan.steps] == [2, None], "unknown marks drop to text-only"
-    assert fake.calls[0]["model"] == "gemini-2.5-flash", "backend default model"
+    assert fake.calls[0]["model"] == "gemini-3.5-flash-lite", "backend default model"
     cfg = fake.calls[0]["config"]
     assert cfg.response_mime_type == "application/json"
 

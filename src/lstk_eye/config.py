@@ -86,7 +86,7 @@ class PlannerConfig(BaseModel):
     LM Studio - set base_url) | claude-cli | mock."""
 
     backend: Literal["anthropic", "gemini", "openai", "claude-cli", "mock"] = "anthropic"
-    # Empty = the backend's default (claude-opus-5 / gemini-2.5-flash /
+    # Empty = the backend's default (claude-opus-5 / gemini-3.5-flash-lite /
     # gpt-4o-mini).
     model: str = ""
     # API key override; normally left empty so the SDK reads its env var

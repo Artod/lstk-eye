@@ -25,9 +25,16 @@ max_masks = 25
 min_area = 0.0008
 
 [planner]
-backend = "anthropic"    # anthropic | claude-cli | mock
-model = "claude-opus-5"
-effort = "medium"        # low | medium | high - latency vs plan quality
+# Vision LLM behind planning and pointing. One shared flow, pluggable API:
+#   anthropic  - ANTHROPIC_API_KEY; default model claude-opus-5
+#   gemini     - GEMINI_API_KEY;    default model gemini-3.5-flash-lite (fastest)
+#   openai     - OPENAI_API_KEY or any OpenAI-compatible server via base_url
+#                (vLLM, Ollama, LM Studio); pick a vision-capable model
+#   claude-cli - local Claude Code install (experimental) | mock
+backend = "anthropic"
+model = ""               # empty = the backend's default
+# base_url = "http://localhost:11434/v1"   # on-prem OpenAI-compatible server
+effort = "low"           # anthropic only: low | medium | high - latency vs depth
 max_steps = 7
 
 [calibration]

@@ -12,11 +12,15 @@ from lstk_eye.pipeline.planner.vision_base import VisionPlanner
 
 
 class GeminiPlanner(VisionPlanner):
-    default_model = "gemini-2.5-flash"
+    default_model = "gemini-3.5-flash-lite"
 
     def __init__(self, cfg: PlannerConfig, client=None):
         super().__init__(cfg)
         self._client = client
+        # Thinking costs seconds on perception calls; which "off" spelling a
+        # model accepts differs (thinking_budget=0 / thinking_level=minimal /
+        # neither), so the first accepted variant is remembered per process.
+        self._thinking_idx = 0
 
     def _get_client(self):
         if self._client is None:
@@ -45,20 +49,37 @@ class GeminiPlanner(VisionPlanner):
                 ],
             )
         )
-        config = types.GenerateContentConfig(
-            system_instruction=system,
-            response_mime_type="application/json",
-            response_schema=schema,
-            temperature=0.0,
-            max_output_tokens=min(self._cfg.max_tokens, 4000),
-            http_options=types.HttpOptions(timeout=int(self._cfg.timeout_s * 1000)),
-        )
-        try:
-            response = self._get_client().models.generate_content(
-                model=self.model, contents=contents, config=config
+        variants = [
+            types.ThinkingConfig(thinking_budget=0),
+            types.ThinkingConfig(thinking_level="minimal"),
+            None,
+        ]
+        response = None
+        while response is None:
+            thinking = variants[self._thinking_idx]
+            config = types.GenerateContentConfig(
+                system_instruction=system,
+                response_mime_type="application/json",
+                response_schema=schema,
+                temperature=0.0,
+                max_output_tokens=min(self._cfg.max_tokens, 4000),
+                http_options=types.HttpOptions(timeout=int(self._cfg.timeout_s * 1000)),
+                **({"thinking_config": thinking} if thinking is not None else {}),
             )
-        except Exception as e:  # the SDK raises a family of ClientError/ServerError
-            raise PlanningError(f"Gemini API error: {e}") from e
+            try:
+                response = self._get_client().models.generate_content(
+                    model=self.model, contents=contents, config=config
+                )
+            except Exception as e:  # the SDK raises a family of ClientError/ServerError
+                msg = str(e)
+                if (
+                    "INVALID_ARGUMENT" in msg
+                    and thinking is not None
+                    and self._thinking_idx < len(variants) - 1
+                ):
+                    self._thinking_idx += 1  # this model spells "no thinking" differently
+                    continue
+                raise PlanningError(f"Gemini API error: {e}") from e
         parsed = getattr(response, "parsed", None)
         if isinstance(parsed, schema):
             return parsed
