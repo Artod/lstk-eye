@@ -160,7 +160,7 @@ class GazeTargetSource(TargetSource):
         gaze_xy: tuple[float, float],
         stale_s: float = 1.5,
         tracker: PointTracker | None = None,
-        min_local_support: int = 4,
+        min_local_support: int = 3,
         jump_frac: float = 0.2,
         async_registration: bool = True,
         history: int = 12,
@@ -351,10 +351,12 @@ class GazeTargetSource(TargetSource):
         return sharp >= self.reg_sharp_ratio * self._arm_sharp_ref
 
     def _apply_registration(self, fid: int, ver: int, m, w: int, h: int) -> None:
-        if m is None:
+        if m is None or m.local_support < self._min_local:
+            # Failed, or matched only on surroundings (wall parallax): not a
+            # vote. Let a fresh eye frame retry.
             with self._lock:
                 if self._registered_version == ver:
-                    self._registered_version = ver - 1  # let a fresh eye frame retry
+                    self._registered_version = ver - 1
             return
         # Robust anchor: every registration since the last head turn votes,
         # weighted by how well the gaze point itself was matched (local
