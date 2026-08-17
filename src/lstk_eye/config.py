@@ -286,6 +286,10 @@ class ArmConfig(BaseModel):
     servo_acceleration: int = 0
     servo_p: int = 16
     servo_d: int = 32
+    # Servo-side integral term on the aiming joints only: kills the
+    # steady-state sag of a P controller under the gun's load (measured:
+    # 1 deg -> 0.25 deg). The outer loop then needs no integrator at all.
+    servo_i: int = 16
     # Trajectory generator between the current command and the desired aim:
     # velocity/acceleration limits (deg/s, deg/s^2) shape every move into a
     # smooth ramp - fast from afar, gentle on arrival, never a reversal on

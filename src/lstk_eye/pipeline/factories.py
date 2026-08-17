@@ -133,7 +133,10 @@ def create_arm_service(cfg: AppConfig):
         from lstk_eye.arm.camera import Cv2Camera
 
         bus = FeetechArm(cfg.arm.port, cfg.arm.calibration_path, cfg.arm.baudrate)
-        bus.configure(cfg.arm.servo_acceleration, cfg.arm.servo_p, cfg.arm.servo_d)
+        bus.configure(
+            cfg.arm.servo_acceleration, cfg.arm.servo_p, cfg.arm.servo_d,
+            cfg.arm.servo_i, (cfg.arm.pan_joint, cfg.arm.tilt_joint),
+        )
         camera = Cv2Camera(
             cfg.arm.camera_index, cfg.arm.camera_width, cfg.arm.camera_height, cfg.arm.camera_fps,
             name=cfg.arm.camera_name,
