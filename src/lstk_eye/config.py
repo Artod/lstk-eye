@@ -251,9 +251,19 @@ class ArmConfig(BaseModel):
     # correction: each fresh measurement bleeds this fraction of the
     # residual into the goal per tick (capped in degrees) - no jumps, no
     # profile switching. Lower fraction while the head is turning.
-    vision_blend: float = 0.15
-    vision_blend_moving: float = 0.05
-    vision_blend_cap_deg: float = 1.5
+    # A NEW anchor (fresh registration) is trusted whole: the full residual
+    # becomes the goal in one command and the trajectory profile flies it
+    # (action-chunk style finish, ~0.2 s). Later frames on the same anchor
+    # only trim (blend fraction, capped) - measurement noise, not motion.
+    vision_snap_cap_deg: float = 25.0
+    vision_blend: float = 0.4
+    vision_blend_moving: float = 0.12
+    vision_blend_cap_deg: float = 2.0
+    # Head rotation rate (deg/s) that counts as "turning to a new target":
+    # above it the current vision anchor is stale until a post-turn eye
+    # frame registers; below it (micro-motion of a living head) vision
+    # keeps correcting continuously.
+    head_turn_dps: float = 30.0
     servo_acceleration: int = 254  # Feetech ACC register (x100 steps/s^2)
     servo_p: int = 16
     servo_d: int = 32

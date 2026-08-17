@@ -53,6 +53,7 @@ class ArmService:
         self._gyro_deg = 0.0  # feed-forward applied since the last registration
         self._head_still = True
         self._head_moved_at = 0.0
+        self._last_anchor_ts = 0.0
         self._source: TargetSource | None = None
         self._last_target: Target | None = None
         self._last_target_ts = 0.0
@@ -334,13 +335,19 @@ class ArmService:
             target is not None
             and fresh
             and gyro_driven
-            and self._head_still
             and getattr(source, "anchor_eye_ts", 0.0) > self._head_moved_at + 0.03
         ):
             m_pan, m_tilt = self._pose_at(ts - self._cfg.camera_latency_s)
             g_pan, g_tilt = self._aim.preview_from(m_pan, m_tilt, target.x, target.y)
-            k = self._cfg.vision_blend if self._head_still else self._cfg.vision_blend_moving
-            cap = self._cfg.vision_blend_cap_deg
+            anchor_ts = getattr(source, "anchor_eye_ts", 0.0)
+            if anchor_ts != self._last_anchor_ts:
+                # First measurement on a fresh anchor: take the whole residual
+                # now - one clean move, not an exponential creep.
+                self._last_anchor_ts = anchor_ts
+                k, cap = 1.0, self._cfg.vision_snap_cap_deg
+            else:
+                k = self._cfg.vision_blend if self._head_still else self._cfg.vision_blend_moving
+                cap = self._cfg.vision_blend_cap_deg
             lim_p, lim_t = self._aim.cfg.pan_limits, self._aim.cfg.tilt_limits
             dp = max(-cap, min(cap, k * (g_pan - self._aim.pan)))
             dt_ = max(-cap, min(cap, k * (g_tilt - self._aim.tilt)))
@@ -377,7 +384,9 @@ class ArmService:
             and self._stance_len == 0.0
         ):
             dyaw, dpitch = self._gyro.pop_delta()
-            self._head_still = abs(dyaw) < 0.15 and abs(dpitch) < 0.15  # < ~5 deg/s
+            dt_tick = max(now - self._last_tick, 1e-3) if self._last_tick else 1 / 30
+            rate = max(abs(dyaw), abs(dpitch)) / dt_tick  # deg/s
+            self._head_still = rate < self._cfg.head_turn_dps
             if not self._head_still:
                 self._head_moved_at = now
             if abs(dyaw) > 0.02 or abs(dpitch) > 0.02:

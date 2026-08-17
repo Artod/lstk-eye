@@ -50,7 +50,16 @@ bool imu_begin() {
   const uint8_t who = Wire.read();
   // Wake (clear SLEEP), gyro +-500 deg/s.
   present = write_reg(kRegPwrMgmt1, 0x00) && write_reg(kRegGyroConfig, 0x08);
-  Serial.printf("[imu] MPU6050 who_am_i=0x%02X %s\n", who, present ? "ready" : "init failed");
+  // Read the range back: MPU6050 clones (who_am_i 0x70..0x72) have been
+  // seen ignoring FS_SEL, which halves/doubles the deg/s scale silently.
+  uint8_t fs = 0xFF;
+  Wire.beginTransmission(kAddr);
+  Wire.write(kRegGyroConfig);
+  if (Wire.endTransmission(false) == 0 && Wire.requestFrom((int)kAddr, 1) == 1) {
+    fs = Wire.read();
+  }
+  Serial.printf("[imu] MPU6050 who_am_i=0x%02X gyro_config=0x%02X %s\n", who, fs,
+                present ? "ready" : "init failed");
   return present;
 }
 
