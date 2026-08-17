@@ -356,6 +356,17 @@ class GazeTargetSource(TargetSource):
                 self._pending = None
             else:
                 self._pending = None
+        # Debounce: while the head is still and a track already exists, a
+        # new registration close to the tracked point refines it (EMA) rather
+        # than replacing it - registrations alternate between local/global
+        # models by a few pixels and each swap would otherwise be a jump.
+        if self._tracker.alive and self._tracker.point is not None:
+            tx, ty = self._tracker.point
+            if abs(m.x - tx / w) < self._jump and abs(m.y - ty / h) < self._jump:
+                m = m.__class__(
+                    x=0.3 * m.x + 0.7 * tx / w, y=0.3 * m.y + 0.7 * ty / h,
+                    inliers=m.inliers, local_support=m.local_support,
+                )
         self.last_inliers = m.inliers
         self.last_reg_latency_ms = (time.monotonic() - self._eye_ts) * 1000
         self.anchor_eye_ts = self._eye_ts_by_version.get(ver, self._eye_ts)

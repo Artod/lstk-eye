@@ -415,15 +415,18 @@ class ArmService:
             g_pan, g_tilt = self._aim.preview_from(m_pan, m_tilt, target.x, target.y)
             anchor_ts = getattr(source, "anchor_eye_ts", 0.0)
             lim_p, lim_t = self._aim.cfg.pan_limits, self._aim.cfg.tilt_limits
-            if anchor_ts != self._last_anchor_ts:
-                # First measurement on a fresh anchor: take the whole residual
-                # now (measured pose + angular error) - one clean move.
+            first_after_turn = self._last_anchor_ts <= self._head_moved_at
+            if anchor_ts != self._last_anchor_ts and first_after_turn:
+                # First anchor after a head turn: take the whole residual now
+                # (measured pose + angular error) - one clean move. Later
+                # anchors while the head is still only trim (below).
                 self._last_anchor_ts = anchor_ts
                 k, cap = 1.0, self._cfg.vision_snap_cap_deg
                 self._residual_deg = max(abs(g_pan - self._aim.pan), abs(g_tilt - self._aim.tilt))
                 dp = max(-cap, min(cap, k * (g_pan - self._aim.pan)))
                 dt_ = max(-cap, min(cap, k * (g_tilt - self._aim.tilt)))
             else:
+                self._last_anchor_ts = anchor_ts
                 # Trims: integrate the IMAGE error directly. Comparing against
                 # the measured pose stalls at the servo's steady-state error
                 # (it holds 1-2 deg short of its goal under the gun's load):
