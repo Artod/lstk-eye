@@ -666,7 +666,13 @@ class ArmService:
         return best[1], best[2]
 
     def _refresh_overlay(self, frame: np.ndarray, target: Target | None, status: str) -> None:
-        overlay = _draw_overlay(frame, target, status)
+        src = self._source
+        stale = bool(
+            src is not None
+            and getattr(src, "uses_head_gyro", False)
+            and getattr(src, "anchor_eye_ts", 0.0) <= self._head_moved_at
+        )
+        overlay = _draw_overlay(frame, target, status, stale=stale)
         ok, jpg = cv2.imencode(".jpg", overlay, [cv2.IMWRITE_JPEG_QUALITY, 70])
         if ok:
             self._overlay = jpg.tobytes()
@@ -709,7 +715,9 @@ def _cone(center: float, half_range: float, hard: tuple[float, float]) -> tuple[
     return (lo, hi)
 
 
-def _draw_overlay(frame: np.ndarray, target: Target | None, status: str) -> np.ndarray:
+def _draw_overlay(
+    frame: np.ndarray, target: Target | None, status: str, stale: bool = False
+) -> np.ndarray:
     out = frame.copy()
     h, w = out.shape[:2]
     cx, cy = w // 2, h // 2
@@ -726,9 +734,16 @@ def _draw_overlay(frame: np.ndarray, target: Target | None, status: str) -> np.n
                 out, (int(bx * w), int(by * h)), (int((bx + bw) * w), int((by + bh) * h)), color, 2
             )
         tx, ty = int(target.x * w), int(target.y * h)
-        cv2.drawMarker(out, (tx, ty), (0, 60, 255), cv2.MARKER_CROSS, 24, 2)
-        cv2.line(out, (cx, cy), (tx, ty), (0, 60, 255), 1)
-        if target.label:
-            cv2.putText(out, target.label, (tx + 12, ty - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 60, 255), 2)
+        if stale:
+            # The tracked point predates the last head turn: it marks the
+            # PREVIOUS gaze target, not where the wearer looks now. Shown
+            # small and unlabeled so the demo view does not read it as a
+            # miss; the new anchor replaces it within a registration.
+            cv2.circle(out, (tx, ty), 6, (140, 140, 140), 1)
+        else:
+            cv2.drawMarker(out, (tx, ty), (0, 60, 255), cv2.MARKER_CROSS, 24, 2)
+            cv2.line(out, (cx, cy), (tx, ty), (0, 60, 255), 1)
+            if target.label:
+                cv2.putText(out, target.label, (tx + 12, ty - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 60, 255), 2)
     cv2.putText(out, status, (10, h - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 220, 0), 2)
     return out
