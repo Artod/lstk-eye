@@ -235,7 +235,7 @@ def test_switching_from_protect_to_head_aim(rig):
 
     resp = glasses.ask(text="manual mode")
     assert resp.active
-    assert _said(resp.scene, "SEARCHING") or _said(resp.scene, "WAITING EYE")
+    assert any(_said(resp.scene, w) for w in ("searching", "waiting"))
     assert isinstance(app.state.runtime.arm.source, GazeTargetSource)
     assert app.state.sessions.get("sim")._mode.name == "headaim"
 
@@ -333,7 +333,7 @@ def test_head_aim_caches_the_eye_frame_only_when_textured(rig):
     # Reticle label follows the machine state: with an eye frame but no
     # anchor yet the HUD says SEARCHING (or ACQUIRING once registration runs).
     scene = resp.scene or glasses.poll_scene(-1).scene
-    assert scene is not None and (_said(scene, "SEARCHING") or _said(scene, "ACQUIRING"))
+    assert scene is not None and any(_said(scene, w) for w in ("searching", "locking"))
 
 
 # --- arm HTTP endpoints ----------------------------------------------------

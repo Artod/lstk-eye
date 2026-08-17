@@ -109,23 +109,25 @@ void draw_target(int x, int y, int r) {
   display.drawFastVLine(x1, y1 - arm + 1, arm, SSD1306_WHITE);
 }
 
-// Predator-style reticle: three short ticks at the vertices of an upward
-// triangle of circumradius r around (x, y), pointing inward, plus a center
-// dot. Wide while slewing, tight when locked (r tweens between scenes).
+// Predator-style reticle: an upward triangle of circumradius r around
+// (x, y). Wide = a full outline; as it contracts past kTriDotsR it
+// collapses into three small dots (the film's three laser points) plus a
+// center pixel. r tweens between scenes.
+constexpr int kTriDotsR = 7;
 void draw_tri(int x, int y, int r) {
-  // Vertices at 90, 210, 330 degrees (top, lower-left, lower-right).
   const float ang[3] = {-90.0f, 150.0f, 30.0f};
+  int vx[3], vy[3];
   for (int i = 0; i < 3; ++i) {
     const float a = ang[i] * DEG_TO_RAD;
-    const int vx = x + lroundf(cosf(a) * r);
-    const int vy = y + lroundf(sinf(a) * r);
-    // A bold 3x3 "laser dot" at the vertex plus a short tick toward the
-    // center - reads as three converging points, tight cluster on lock.
-    display.fillRect(vx - 1, vy - 1, 3, 3, SSD1306_WHITE);
-    const int len = max(2, min(6, r / 3));
-    const int ix = x + lroundf(cosf(a) * (r - len));
-    const int iy = y + lroundf(sinf(a) * (r - len));
-    display.drawLine(vx, vy, ix, iy, SSD1306_WHITE);
+    vx[i] = x + lroundf(cosf(a) * r);
+    vy[i] = y + lroundf(sinf(a) * r);
+  }
+  if (r > kTriDotsR) {
+    display.drawTriangle(vx[0], vy[0], vx[1], vy[1], vx[2], vy[2], SSD1306_WHITE);
+  } else {
+    for (int i = 0; i < 3; ++i) {
+      display.fillRect(vx[i], vy[i], 2, 2, SSD1306_WHITE);
+    }
   }
   display.drawPixel(x, y, SSD1306_WHITE);
 }

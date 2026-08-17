@@ -30,7 +30,7 @@ class HeadAimMode(Mode):
     # gaze point that breathe with the machine's state - wide while slewing,
     # contracting as the vision residual closes, tight on lock. The firmware
     # tweens the radius between scenes, so the motion reads as continuous.
-    _R_MIN, _R_MAX = 4, 18
+    _R_MIN, _R_MAX = 4, 22
 
     def _scene(self, line: str) -> DisplayScene:
         comp = self.ctx.composer
@@ -39,27 +39,25 @@ class HeadAimMode(Mode):
         phase = st.phase if st is not None else ""
         if phase == "slewing":
             self._r = self._R_MAX
-            label = "SLEWING"
+            word = "slewing"
         elif phase == "acquiring":
-            self._r = max(self._R_MIN, self._r - 3)
-            label = "ACQUIRING"
+            self._r = max(self._R_MIN, self._r - 4)
+            word = "locking"
         elif phase == "locked":
-            self._r = max(self._R_MIN, self._r - 5)
-            label = "TARGET LOCKED"
+            self._r = max(self._R_MIN, self._r - 6)
+            word = "locked"
         elif phase == "searching":
             self._r = self._R_MAX
-            label = "SEARCHING"
+            word = "searching"
         else:
             self._r = self._R_MAX
-            label = line.upper()
-        els = [
-            TextEl(x=comp.x0, y=comp.y0, text=label),
-            TriEl(x=cx, y=cy, r=self._r),
-        ]
+            word = line.lower().split()[0] if line.strip() else "aim"
+        # No top label: the triangle owns the view. One lowercase word at the
+        # bottom-left; the residual (deg) bottom-right while converging.
+        els = [TriEl(x=cx, y=cy, r=self._r), TextEl(x=comp.x0, y=comp.status_y, text=word)]
         if st is not None and phase in ("acquiring", "locked"):
-            els.append(TextEl(x=comp.x0, y=comp.status_y, text=f"err {st.residual_deg:.1f} deg"))
-        else:
-            els.append(TextEl(x=comp.x0, y=comp.status_y, text=_HINT))
+            err = f"{st.residual_deg:.1f}"
+            els.append(TextEl(x=comp.x1 - 6 * len(err), y=comp.status_y, text=err))
         return DisplayScene(seq=self.ctx.next_seq(), els=els)
 
     def start(self) -> DisplayScene:

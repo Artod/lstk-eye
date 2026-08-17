@@ -84,15 +84,17 @@ def _draw_target(draw: ImageDraw.ImageDraw, el: TargetEl) -> None:
 
 
 def _draw_tri(draw: ImageDraw.ImageDraw, el: TriEl) -> None:
-    """Three inward ticks at the vertices of an upward triangle + center dot
-    (mirrors the firmware's draw_tri)."""
+    """Upward triangle outline; below a small radius it collapses into three
+    2x2 dots (mirrors the firmware's draw_tri)."""
+    pts = []
     for deg in (-90.0, 150.0, 30.0):
         a = math.radians(deg)
-        vx, vy = el.x + round(math.cos(a) * el.r), el.y + round(math.sin(a) * el.r)
-        draw.rectangle([vx - 1, vy - 1, vx + 1, vy + 1], fill=255)
-        ln = max(2, min(6, el.r // 3))
-        ix, iy = el.x + round(math.cos(a) * (el.r - ln)), el.y + round(math.sin(a) * (el.r - ln))
-        draw.line([(vx, vy), (ix, iy)], fill=255)
+        pts.append((el.x + round(math.cos(a) * el.r), el.y + round(math.sin(a) * el.r)))
+    if el.r > 7:
+        draw.polygon(pts, outline=255)
+    else:
+        for vx, vy in pts:
+            draw.rectangle([vx, vy, vx + 1, vy + 1], fill=255)
     draw.point((el.x, el.y), fill=255)
 
 
