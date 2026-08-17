@@ -139,3 +139,22 @@ def create_arm_service(cfg: AppConfig):
         )
         return ArmService(bus, camera, cfg.arm)
     raise ConfigError(f"unknown arm backend: {backend}")
+
+
+def create_gaze_matcher(cfg: AppConfig):
+    """Registration backend for head-aim (see ArmConfig.gaze_matcher)."""
+    kind = cfg.arm.gaze_matcher
+    if kind in ("auto", "lightglue"):
+        try:
+            from lstk_eye.arm.gaze_lg import LightGlueMatcher
+
+            return LightGlueMatcher()
+        except ImportError as e:
+            if kind == "lightglue":
+                raise DependencyError(
+                    "lightglue/torch not installed (needed for arm.gaze_matcher=lightglue)",
+                    install_hint='pip install "lstk-eye[arm]" git+https://github.com/cvg/LightGlue.git',
+                ) from e
+    from lstk_eye.arm.gaze import GazeMatcher
+
+    return GazeMatcher()

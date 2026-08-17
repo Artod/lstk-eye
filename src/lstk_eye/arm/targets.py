@@ -10,13 +10,14 @@ arm stack changes.
 import threading
 import time
 from abc import ABC, abstractmethod
+from collections import deque
 from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
 
 from lstk_eye.arm.detect import Detection, PersonDetector
-from lstk_eye.arm.gaze import GazeMatcher, PointTracker
+from lstk_eye.arm.gaze import PointTracker
 
 
 @dataclass(frozen=True)
@@ -128,18 +129,29 @@ class PersonTargetSource(TargetSource):
 
 class GazeTargetSource(TargetSource):
     """Aim where the wearer looks: the glasses' latest frame is matched into
-    the arm frame and the calibrated display center is carried across."""
+    the arm frame and the calibrated display center is carried across.
+
+    Two rates, decoupled: registration (SIFT or LightGlue, tens of ms) runs
+    in its own worker whenever a new eye frame arrives while the arm is
+    settled; the arm loop tracks the registered point with Lucas-Kanade on
+    every frame (<1 ms). A registration result refers to the arm frame it
+    was computed on, which is a few frames old by the time it lands - so
+    the tracker is re-seeded on that stored frame and replayed through the
+    frames since ("catch-up"), and the aim never sees a stale anchor.
+    """
 
     name = "gaze"
 
     def __init__(
         self,
-        matcher: GazeMatcher,
+        matcher,
         gaze_xy: tuple[float, float],
         stale_s: float = 1.5,
         tracker: PointTracker | None = None,
         min_local_support: int = 2,
         jump_frac: float = 0.2,
+        async_registration: bool = True,
+        history: int = 12,
     ):
         self._matcher = matcher
         self._gaze = gaze_xy
@@ -148,30 +160,81 @@ class GazeTargetSource(TargetSource):
         self._stale_s = stale_s
         self.last_inliers = 0
         self.eye_frames = 0
-        # Two rates: SIFT registration whenever a NEW eye frame arrives
-        # (a few Hz over WiFi), Lucas-Kanade tracking of the registered
-        # point on every arm frame in between (camera rate, milliseconds).
         self._tracker = tracker or PointTracker()
         self._eye_version = 0
         self._registered_version = -1
         self.mode = "idle"  # idle | registered | tracking - for status/telemetry
         self.last_ms = 0.0
-        # Registration quality gates: the gaze point must be supported by
-        # inliers around it (else the homography extrapolates), and a
-        # registration far from the live track needs a second vote.
+        self.last_reg_ms = 0.0
         self._min_local = min_local_support
         self._jump = jump_frac
         self._pending: tuple[float, float] | None = None
         # Set by the owner (arm service): False while the arm is moving -
         # a blurred, mid-swing frame is not worth registering against.
         self.arm_settled = True
+        # Frame history for catch-up: (frame_id, gray).
+        self._hist: deque[tuple[int, np.ndarray]] = deque(maxlen=history)
+        self._frame_id = 0
+        # Registration worker.
+        self._async = async_registration
+        self._req: tuple[int, np.ndarray, int] | None = None  # frame_id, bgr, eye_version
+        self._res: tuple[int, int, object] | None = None  # frame_id, eye_version, GazeMatch|None
+        self._reg_busy = False
+        self._reg_stop = threading.Event()
+        self._reg_wake = threading.Condition(self._lock)
+        self._reg_thread: threading.Thread | None = None
+        if self._async:
+            self._reg_thread = threading.Thread(target=self._reg_loop, name="gaze-reg", daemon=True)
+            self._reg_thread.start()
+
+    def close(self) -> None:
+        self._reg_stop.set()
+        with self._lock:
+            self._reg_wake.notify_all()
 
     def set_eye_frame(self, gray: np.ndarray) -> None:
-        with self._lock:
-            if self._matcher.set_eye_frame(gray):
+        # Feature extraction of the eye frame happens here, on the caller's
+        # (HTTP) thread - never inside the arm loop.
+        if self._matcher.set_eye_frame(gray):
+            with self._lock:
                 self._eye_ts = time.monotonic()
                 self.eye_frames += 1
                 self._eye_version += 1
+                self._reg_wake.notify_all()
+
+    # --- registration worker -----------------------------------------------
+
+    def _reg_loop(self) -> None:
+        while not self._reg_stop.is_set():
+            with self._lock:
+                while self._req is None and not self._reg_stop.is_set():
+                    self._reg_wake.wait(timeout=0.5)
+                if self._reg_stop.is_set():
+                    return
+                fid, bgr, ver = self._req
+                self._req = None
+                self._reg_busy = True
+            t0 = time.perf_counter()
+            try:
+                m = self._matcher.locate(bgr, self._gaze)
+            except Exception:  # a matcher hiccup must not kill the worker
+                m = None
+            self.last_reg_ms = (time.perf_counter() - t0) * 1000
+            gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr
+            self._debug_dump(gray, m)
+            with self._lock:
+                self._res = (fid, ver, m)
+                self._reg_busy = False
+
+    def _register_sync(self, fid: int, bgr: np.ndarray, ver: int) -> None:
+        t0 = time.perf_counter()
+        m = self._matcher.locate(bgr, self._gaze)
+        self.last_reg_ms = (time.perf_counter() - t0) * 1000
+        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr
+        self._debug_dump(gray, m)
+        self._res = (fid, ver, m)
+
+    # --- per-frame -----------------------------------------------------------
 
     def target(self, frame_bgr: np.ndarray) -> Target | None:
         t0 = time.perf_counter()
@@ -181,7 +244,12 @@ class GazeTargetSource(TargetSource):
             self.last_ms = (time.perf_counter() - t0) * 1000
 
     def _target(self, frame_bgr: np.ndarray) -> Target | None:
+        gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY) if frame_bgr.ndim == 3 else frame_bgr
+        h, w = gray.shape[:2]
         with self._lock:
+            self._frame_id += 1
+            fid = self._frame_id
+            self._hist.append((fid, gray))
             if not self._matcher.has_eye_frame:
                 self.last_inliers = 0
                 self.mode = "idle"
@@ -192,54 +260,75 @@ class GazeTargetSource(TargetSource):
                 self.last_inliers = 0
                 self.mode = "idle"
                 return None
-            need_register = self._eye_version != self._registered_version or not self._tracker.alive
-            if need_register and not self.arm_settled and self._tracker.alive:
-                need_register = False  # keep tracking; register once the swing ends
-            gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY) if frame_bgr.ndim == 3 else frame_bgr
-            h, w = gray.shape[:2]
-            if need_register:
-                m = self._matcher.locate(frame_bgr, self._gaze)
-                self._debug_dump(gray, m)
-                if m is not None and m.local_support < self._min_local:
-                    m = None  # unsupported extrapolation - not a registration
-                if m is not None and self._tracker.alive and self._tracker.point is not None:
-                    tx, ty = self._tracker.point
-                    far = abs(m.x - tx / w) > self._jump or abs(m.y - ty / h) > self._jump
-                    if far:
-                        # A big jump needs two agreeing registrations in a
-                        # row; a single one is more often a bad homography
-                        # than the wearer actually looking elsewhere.
-                        if self._pending is None or abs(self._pending[0] - m.x) > 0.1 or abs(self._pending[1] - m.y) > 0.1:
-                            self._pending = (m.x, m.y)
-                            self._registered_version = self._eye_version
-                            m = None
-                        else:
-                            self._pending = None
-                    else:
-                        self._pending = None
-                if m is None:
-                    # Registration failed on this frame: keep tracking the
-                    # previous anchor if we still have one.
-                    if self._tracker.alive:
-                        p = self._tracker.update(gray)
-                        if p is not None:
-                            self.mode = "tracking"
-                            return Target(x=p[0] / w, y=p[1] / h, label="gaze")
-                    self.last_inliers = 0
-                    self.mode = "idle"
-                    return None
-                self.last_inliers = m.inliers
-                self._registered_version = self._eye_version
-                self._tracker.reset(gray, (m.x * w, m.y * h))
-                self.mode = "registered"
-                return Target(x=m.x, y=m.y, label="gaze")
-            p = self._tracker.update(gray)
+            # Kick a registration when a new eye frame is waiting, the arm
+            # is settled (or nothing is tracked yet), and none is in flight.
+            want = self._eye_version != self._registered_version
+            if want and (self.arm_settled or not self._tracker.alive) and not self._reg_busy and self._req is None:
+                self._registered_version = self._eye_version  # claimed; a failure re-arms below
+                if self._async:
+                    self._req = (fid, frame_bgr.copy(), self._eye_version)
+                    self._reg_wake.notify_all()
+                else:
+                    self._register_sync(fid, frame_bgr, self._eye_version)
+            # Apply a finished registration: seed on its frame, replay since.
+            res = self._res
+            self._res = None
+        if res is not None:
+            self._apply_registration(*res, w, h)
+        # Track on the current frame.
+        p = self._tracker.update(gray) if self._tracker.alive else None
         if p is None:
-            # Lost the local track; next tick re-registers.
-            self.mode = "registered"
+            self.mode = "registered" if self._tracker.alive else "idle"
+            if not self._tracker.alive:
+                # Nothing to track: re-arm registration on the next eye frame
+                # (or right away if one is already newer).
+                return None
             return None
         self.mode = "tracking"
         return Target(x=p[0] / w, y=p[1] / h, label="gaze")
+
+    def _apply_registration(self, fid: int, ver: int, m, w: int, h: int) -> None:
+        if m is None or m.local_support < self._min_local:
+            # Failed / unsupported: let a fresh eye frame retry (mark this
+            # version as not registered again).
+            if m is None or m.local_support < self._min_local:
+                with self._lock:
+                    if self._registered_version == ver:
+                        self._registered_version = ver - 1
+            return
+        if self._tracker.alive and self._tracker.point is not None:
+            tx, ty = self._tracker.point
+            far = abs(m.x - tx / w) > self._jump or abs(m.y - ty / h) > self._jump
+            if far:
+                # A big jump needs two agreeing registrations in a row; a
+                # single one is more often a bad homography than the wearer
+                # actually looking elsewhere.
+                if self._pending is None or abs(self._pending[0] - m.x) > 0.1 or abs(self._pending[1] - m.y) > 0.1:
+                    self._pending = (m.x, m.y)
+                    return
+                self._pending = None
+            else:
+                self._pending = None
+        self.last_inliers = m.inliers
+        # Seed the tracker on the frame the registration was computed on,
+        # then replay Lucas-Kanade through every frame captured since.
+        with self._lock:
+            frames = list(self._hist)
+        seed = next((g for f, g in frames if f == fid), None)
+        if seed is None:
+            # Frame fell out of history (registration took too long): seed
+            # on the newest frame - a small anchor error beats no anchor.
+            seed = frames[-1][1] if frames else None
+            fid = frames[-1][0] if frames else fid
+        if seed is None:
+            return
+        if not self._tracker.reset(seed, (m.x * seed.shape[1], m.y * seed.shape[0])):
+            return
+        for f, g in frames:
+            if f > fid:
+                if self._tracker.update(g) is None:
+                    break
+        self.mode = "registered"
 
     def status(self) -> str:
         if self.eye_frames == 0:

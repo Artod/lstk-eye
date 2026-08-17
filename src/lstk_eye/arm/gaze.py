@@ -110,31 +110,49 @@ class GazeMatcher:
             return None
         src = np.float32([eye_kps[m.queryIdx].pt for m in good])
         dst = np.float32([kps[m.trainIdx].pt for m in good])
-        H, mask = cv2.findHomography(src, dst, cv2.RANSAC, 6.0)
-        if H is None or mask is None:
-            return None
-        inl = mask.ravel().astype(bool)
-        n_inl = int(inl.sum())
-        if n_inl < self._min_inliers:
-            return None
-        src_in, dst_in = src[inl], dst[inl]
+        return carry_point(
+            src, dst, gaze_xy, self._eye_shape, gray.shape[:2], self._min_inliers, self._sigma
+        )
 
-        eh, ew = self._eye_shape
-        p = np.float32([[gaze_xy[0] * ew, gaze_xy[1] * eh]])
-        hp = cv2.perspectiveTransform(p.reshape(1, 1, 2), H).reshape(2)
-        # Local parallax correction: residuals of nearby inliers, Gaussian
-        # weighted by their distance to the gaze point in the eye image.
-        d2 = ((src_in - p) ** 2).sum(axis=1)
-        sigma_px = self._sigma * ew
-        wts = np.exp(-d2 / (2 * sigma_px**2))
-        support = int((wts > 0.3).sum())
-        if wts.sum() > 1e-6:
-            pred = cv2.perspectiveTransform(src_in.reshape(-1, 1, 2), H).reshape(-1, 2)
-            resid = ((dst_in - pred) * wts[:, None]).sum(axis=0) / wts.sum()
-            hp = hp + resid
-        x = float(hp[0] / (gray.shape[1]))
-        y = float(hp[1] / (gray.shape[0]))
-        return GazeMatch(x=x, y=y, inliers=n_inl, local_support=support)
+
+def carry_point(
+    src: np.ndarray,
+    dst: np.ndarray,
+    gaze_xy: tuple[float, float],
+    eye_shape: tuple[int, int],
+    arm_shape: tuple[int, int],
+    min_inliers: int,
+    local_sigma: float,
+) -> GazeMatch | None:
+    """Shared geometry for every matcher: RANSAC homography over matched
+    points (eye px -> arm px), then carry the normalized gaze point across
+    with a local parallax correction from the inliers around it."""
+    if len(src) < min_inliers:
+        return None
+    H, mask = cv2.findHomography(src, dst, cv2.RANSAC, 6.0)
+    if H is None or mask is None:
+        return None
+    inl = mask.ravel().astype(bool)
+    n_inl = int(inl.sum())
+    if n_inl < min_inliers:
+        return None
+    src_in, dst_in = src[inl], dst[inl]
+
+    eh, ew = eye_shape
+    p = np.float32([[gaze_xy[0] * ew, gaze_xy[1] * eh]])
+    hp = cv2.perspectiveTransform(p.reshape(1, 1, 2), H).reshape(2)
+    # Local parallax correction: residuals of nearby inliers, Gaussian
+    # weighted by their distance to the gaze point in the eye image.
+    d2 = ((src_in - p) ** 2).sum(axis=1)
+    sigma_px = local_sigma * ew
+    wts = np.exp(-d2 / (2 * sigma_px**2))
+    support = int((wts > 0.3).sum())
+    if wts.sum() > 1e-6:
+        pred = cv2.perspectiveTransform(src_in.reshape(-1, 1, 2), H).reshape(-1, 2)
+        resid = ((dst_in - pred) * wts[:, None]).sum(axis=0) / wts.sum()
+        hp = hp + resid
+    ah, aw = arm_shape
+    return GazeMatch(x=float(hp[0] / aw), y=float(hp[1] / ah), inliers=n_inl, local_support=support)
 
 
 class PointTracker:

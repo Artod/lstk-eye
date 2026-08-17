@@ -223,6 +223,16 @@ class ArmConfig(BaseModel):
     # Pose gating: a box needs this many confident face/torso keypoints to
     # count as a person (kills coats on hooks and plaids on chairs).
     detector_min_keypoints: int = 5
+    # Head-aim registration: "lightglue" (SuperPoint+LightGlue on the GPU,
+    # far more robust on low texture / wide baseline) or "sift" (CPU, no
+    # torch). "auto" = lightglue if installed, else sift.
+    gaze_matcher: Literal["auto", "lightglue", "sift"] = "auto"
+    # Extra offset (fraction of the eye frame) added to the calibrated gaze
+    # point for head-aim. The camera<->display calibration was measured at
+    # desk distance; the camera sits a few cm beside the eye, so at room
+    # distance the parallax term shrinks - tune with a far target.
+    gaze_offset_x: float = 0.0
+    gaze_offset_y: float = 0.0
     servo_acceleration: int = 254  # Feetech ACC register (x100 steps/s^2)
     servo_p: int = 16
     servo_d: int = 32
@@ -331,6 +341,7 @@ class AppConfig(BaseSettings):
                     update={
                         "backend": "none" if self.arm.backend == "none" else "mock",
                         "detector": "mock",
+                        "gaze_matcher": "sift",  # no torch in the mock profile
                         "stance_s": 0.0,  # a simulated arm needs no glide time
                     }
                 ),

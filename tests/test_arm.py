@@ -337,7 +337,7 @@ def test_gaze_source_ignores_a_stale_eye_frame(monkeypatch):
     monkeypatch.setattr(targets_mod, "time", clock)
     scene = _textured_scene()
     eye = cv2.cvtColor(scene[60:300, 80:400], cv2.COLOR_BGR2GRAY)
-    src = GazeTargetSource(GazeMatcher(), (0.5, 0.5), stale_s=1.5)
+    src = GazeTargetSource(GazeMatcher(), (0.5, 0.5), stale_s=1.5, async_registration=False)
     src.set_eye_frame(eye)
     assert src.eye_frames == 1
 
@@ -349,7 +349,7 @@ def test_gaze_source_ignores_a_stale_eye_frame(monkeypatch):
 
 
 def test_gaze_source_rejects_a_flat_eye_frame():
-    src = GazeTargetSource(GazeMatcher(), (0.5, 0.5))
+    src = GazeTargetSource(GazeMatcher(), (0.5, 0.5), async_registration=False)
     src.set_eye_frame(np.zeros((240, 320), dtype=np.uint8))
     assert src.eye_frames == 0
     assert src.target(_textured_scene()) is None
@@ -598,3 +598,32 @@ def test_service_pursues_by_box_edge_when_the_center_is_mid_frame():
     cam.push(_frame())
     svc.tick(now=100.05)
     assert svc.status().tilt == pytest.approx(tilt_before - 20.0)
+
+
+def test_gaze_source_async_registration_catches_up_through_frame_history():
+    """The worker registers on frame k; by the time it lands the arm has
+    moved. The point must be seeded on frame k and replayed to the present,
+    so it stays on the same scene object rather than the same pixel."""
+    scene = _textured_scene()  # 480x640 BGR
+    eye = cv2.cvtColor(scene[60:300, 80:400], cv2.COLOR_BGR2GRAY)
+    src = GazeTargetSource(GazeMatcher(), (0.5, 0.5), async_registration=True)
+    src.set_eye_frame(eye)
+    # Feed a panning sequence of arm frames (crops sliding right) while the
+    # registration is in flight; the answer must land eventually.
+    import time as _t
+
+    got = None
+    for i in range(60):
+        ox = min(i * 3, 120)
+        frame = np.ascontiguousarray(scene[:, ox : ox + 520])
+        got = src.target(frame)
+        if got is not None and src.mode == "tracking":
+            break
+        _t.sleep(0.02)
+    src.close()
+    assert got is not None, "async registration never produced a target"
+    # Gaze (0.5,0.5) of the eye crop = scene pixel (240, 180); in the last
+    # frame (offset ox) that is x = (240 - ox) / 520.
+    expected_x = (240 - ox) / 520
+    assert got.x == pytest.approx(expected_x, abs=0.03), (got.x, expected_x)
+    assert got.y == pytest.approx(180 / 480, abs=0.03)
