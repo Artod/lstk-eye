@@ -184,6 +184,7 @@ class GazeTargetSource(TargetSource):
         # a blurred, mid-swing frame is not worth registering against.
         self.arm_settled = True
         self._arm_sharp_ref = 0.0
+        self.reg_sharp_ratio = 0.25
         # Frame history for catch-up: (frame_id, gray).
         self._hist: deque[tuple[int, np.ndarray]] = deque(maxlen=history)
         self._frame_id = 0
@@ -328,7 +329,10 @@ class GazeTargetSource(TargetSource):
         small = gray[::4, ::4]
         sharp = float(cv2.Laplacian(small, cv2.CV_64F).var())
         self._arm_sharp_ref = max(self._arm_sharp_ref * 0.995, sharp)
-        return sharp >= 0.5 * self._arm_sharp_ref
+        # Loose on purpose: the learned matcher copes with moderate motion
+        # blur, and the frame-history catch-up handles the arm still moving
+        # - waiting for a razor-sharp frame costs the whole arm settle time.
+        return sharp >= self.reg_sharp_ratio * self._arm_sharp_ref
 
     def _apply_registration(self, fid: int, ver: int, m, w: int, h: int) -> None:
         if m is None or m.local_support < self._min_local:

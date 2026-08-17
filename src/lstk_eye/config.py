@@ -282,7 +282,7 @@ class ArmConfig(BaseModel):
     # "Heavy weapon" profile: fast but with bounded acceleration, so a
     # 30 deg slew is one clean motion (~0.3 s), no jerk at the ends.
     traj_v_max: float = 320.0
-    traj_a_max: float = 900.0
+    traj_a_max: float = 1200.0
     # Goal hysteresis: a fresh measurement re-targets the arm only when the
     # implied goal differs from the current one by more than this (degrees)
     # - a genuinely new gaze/target, not measurement noise. While the arm

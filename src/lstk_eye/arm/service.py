@@ -365,7 +365,7 @@ class ArmService:
             target is not None
             and fresh
             and gyro_driven
-            and getattr(source, "anchor_eye_ts", 0.0) > self._head_moved_at + 0.03
+            and getattr(source, "anchor_eye_ts", 0.0) > self._head_moved_at
         ):
             m_pan, m_tilt = self._pose_at(ts - self._cfg.camera_latency_s)
             g_pan, g_tilt = self._aim.preview_from(m_pan, m_tilt, target.x, target.y)
