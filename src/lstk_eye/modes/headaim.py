@@ -17,6 +17,7 @@ _HINT = "say stop / 2click"
 
 class HeadAimMode(Mode):
     name = "headaim"
+    preview = "vga"  # registration wants pixels; LK covers the lower rate
 
     def __init__(self, ctx: ModeContext):
         super().__init__(ctx)

@@ -5,6 +5,7 @@
 #include <ArduinoJson.h>
 #include <Wire.h>
 
+#include "cam.h"
 #include "device_config.h"
 #include "pins.h"
 
@@ -327,6 +328,9 @@ bool hud_apply_response(const String& body, bool* active_out, int* count_out) {
   }
   if (count_out != nullptr && doc["count"].is<int>()) {
     *count_out = doc["count"].as<int>();
+  }
+  if (doc["preview"].is<const char*>()) {
+    cam_set_preview_vga(strcmp(doc["preview"].as<const char*>(), "vga") == 0);
   }
   JsonObject scene = doc["scene"];
   if (!scene.isNull()) {

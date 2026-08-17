@@ -10,6 +10,8 @@ bool cam_begin();
 // Capture one JPEG frame, switching the sensor resolution when needed.
 // Returns nullptr on failure; release with cam_release().
 camera_fb_t* cam_capture_photo();    // XGA 1024x768
-camera_fb_t* cam_capture_preview();  // QVGA 320x240
+camera_fb_t* cam_capture_preview();  // QVGA 320x240 by default
+// The server picks the preview size per mode ("preview": "vga"/"qvga").
+void cam_set_preview_vga(bool vga);
 
 void cam_release(camera_fb_t* fb);

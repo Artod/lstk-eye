@@ -12,6 +12,8 @@ framesize_t current_size = FRAMESIZE_XGA;
 
 int width_for(framesize_t size) {
   switch (size) {
+    case FRAMESIZE_VGA:
+      return 640;
     case FRAMESIZE_QVGA:
       return 320;
     case FRAMESIZE_XGA:
@@ -118,8 +120,14 @@ camera_fb_t* cam_capture_photo() {
   return capture_at(FRAMESIZE_XGA);
 }
 
+static framesize_t preview_size = FRAMESIZE_QVGA;
+
+void cam_set_preview_vga(bool vga) {
+  preview_size = vga ? FRAMESIZE_VGA : FRAMESIZE_QVGA;
+}
+
 camera_fb_t* cam_capture_preview() {
-  return capture_at(FRAMESIZE_QVGA);
+  return capture_at(preview_size);
 }
 
 void cam_release(camera_fb_t* fb) {

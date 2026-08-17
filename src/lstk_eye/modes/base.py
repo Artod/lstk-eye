@@ -36,6 +36,8 @@ class ModeContext:
 
 class Mode(ABC):
     name: str = "mode"
+    #: Preview size the device should stream while this mode is active.
+    preview: str = "qvga"
 
     def __init__(self, ctx: ModeContext):
         self.ctx = ctx

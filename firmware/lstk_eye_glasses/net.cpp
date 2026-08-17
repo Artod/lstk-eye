@@ -10,6 +10,12 @@ namespace {
 
 String base_url;
 uint32_t last_begin_ms = 0;
+// Consecutive transport failures (connect refused / timeouts). The server
+// address is resolved once at boot; if the server was down at that moment
+// the fallback IP is cached forever - so after a few failures in a row the
+// mDNS query runs again (at most every 5 s).
+uint8_t fail_streak = 0;
+uint32_t last_resolve_ms = 0;
 
 String resolve_host() {
   String host = SERVER_HOST;
@@ -17,7 +23,11 @@ String resolve_host() {
     return host;
   }
   const String name = host.substring(0, host.length() - 6);
-  if (MDNS.begin("lstk-glasses")) {
+  static bool mdns_up = false;
+  if (!mdns_up) {
+    mdns_up = MDNS.begin("lstk-glasses");
+  }
+  if (mdns_up) {
     const IPAddress ip = MDNS.queryHost(name);
     if (ip != IPAddress()) {
       return ip.toString();
@@ -55,6 +65,18 @@ NetResult request(const String& path, const char* content_type,
   r.code = code;
   if (code > 0) {
     r.body = http.getString();
+    fail_streak = 0;
+  } else {
+    // Transport-level failure: no HTTP status at all.
+    if (fail_streak < 255) {
+      fail_streak++;
+    }
+    if (fail_streak >= 3 && millis() - last_resolve_ms > 5000) {
+      last_resolve_ms = millis();
+      const String host = resolve_host();
+      base_url = String("http://") + host + ":" + SERVER_PORT;
+      Serial.printf("[net] re-resolved server -> %s\n", host.c_str());
+    }
   }
   r.ok = code >= 200 && code < 300;
   http.end();

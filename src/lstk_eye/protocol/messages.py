@@ -118,6 +118,10 @@ class AskResponse(BaseModel):
     session_id: str
     scene: DisplayScene
     active: bool = True
+    # Preview frame size the device should stream while active: "qvga"
+    # (320x240, fast) or "vga" (640x480, for registration-hungry modes such
+    # as head-aim). Devices that do not understand it keep their default.
+    preview: str = "qvga"
 
 
 class EventRequest(BaseModel):
@@ -137,3 +141,4 @@ class SceneResponse(BaseModel):
 
     scene: DisplayScene | None = None
     active: bool = True
+    preview: str = "qvga"

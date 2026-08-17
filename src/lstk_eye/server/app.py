@@ -94,11 +94,17 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
         body = await _read_capped(request, MAX_AUDIO_BYTES)
         if text is None and not body:
             raise HTTPException(status_code=400, detail="empty audio body")
-        return await run_in_threadpool(sessions.get(device_id).ask, body, text)
+        session = sessions.get(device_id)
+        resp = await run_in_threadpool(session.ask, body, text)
+        resp.preview = session.preview_size
+        return resp
 
     @app.post("/api/v1/event", response_model=SceneResponse)
     async def event(body: EventRequest, device_id: str = Query("glasses")) -> SceneResponse:
-        return await run_in_threadpool(sessions.get(device_id).event, body.type)
+        session = sessions.get(device_id)
+        resp = await run_in_threadpool(session.event, body.type)
+        resp.preview = session.preview_size
+        return resp
 
     @app.post("/api/v1/preview", response_model=SceneResponse)
     async def preview(
@@ -109,7 +115,10 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
         body = await _read_capped(request, MAX_PREVIEW_BYTES)
         if not body:
             raise HTTPException(status_code=400, detail="empty preview body")
-        return await run_in_threadpool(sessions.get(device_id).preview, body, last_seq)
+        session = sessions.get(device_id)
+        resp = await run_in_threadpool(session.preview, body, last_seq)
+        resp.preview = session.preview_size
+        return resp
 
     @app.get("/api/v1/scene", response_model=SceneResponse)
     async def scene(device_id: str = Query("glasses"), last_seq: int = Query(-1)) -> SceneResponse:

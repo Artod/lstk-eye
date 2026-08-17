@@ -138,7 +138,7 @@ class GazeTargetSource(TargetSource):
         gaze_xy: tuple[float, float],
         stale_s: float = 1.5,
         tracker: PointTracker | None = None,
-        min_local_support: int = 4,
+        min_local_support: int = 2,
         jump_frac: float = 0.2,
     ):
         self._matcher = matcher

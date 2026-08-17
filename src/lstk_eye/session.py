@@ -228,6 +228,7 @@ class DeviceSession:
         # An active mode plugin (protect, head-aim, ...) owns the HUD and the
         # arm until a stop phrase or a double-click.
         self._mode: Mode | None = None
+        self.preview_size = "qvga"  # what the device should stream now
         # When set, the current scene is a transient prompt over a live
         # session; previews restore the slide after the deadline.
         self._prompt_until: float | None = None
@@ -931,6 +932,7 @@ class DeviceSession:
         if self._mode is not None:
             self._mode.stop()
             self._mode = None
+            self.preview_size = "qvga"
         # The mode takes the screen: any slide session, tracker, and photo
         # buffer end here (chat history survives, like a click does).
         self._slides = []
@@ -944,6 +946,7 @@ class DeviceSession:
         mode = spec.create(ctx)
         scene = mode.start()
         self._mode = mode
+        self.preview_size = mode.preview
         self.session_id = self.session_id or uuid.uuid4().hex[:8]
         self.active = True
         log.info("[%s] mode %s started", self.device_id, spec.name)
@@ -957,6 +960,7 @@ class DeviceSession:
             except Exception:
                 log.exception("mode %s stop failed", name)
             self._mode = None
+        self.preview_size = "qvga"
         self.active = False
         log.info("[%s] mode %s stopped", self.device_id, name)
         return self._set_scene(self._rt.composer.status(f"{name} off", self._next_seq()))

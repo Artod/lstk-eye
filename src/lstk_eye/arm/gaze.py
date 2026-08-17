@@ -50,6 +50,7 @@ class GazeMatcher:
         self._work_width = work_width
         self._eye: tuple[np.ndarray, list, np.ndarray] | None = None  # gray, kps, desc
         self._eye_shape: tuple[int, int] = (0, 0)
+        self._sharp_ref = 0.0
 
     def _features(self, gray: np.ndarray):
         kps, desc = self._sift.detectAndCompute(self._clahe.apply(gray), None)
@@ -61,7 +62,17 @@ class GazeMatcher:
 
     def set_eye_frame(self, gray: np.ndarray) -> bool:
         """Cache features of the wearer's latest frame. Returns False if the
-        frame is too flat to work with."""
+        frame is too flat or too blurred (a head mid-turn) to work with."""
+        sharp = cv2.Laplacian(gray, cv2.CV_64F).var()
+        if self._eye is not None:
+            # Motion blur kills SIFT: keep the previous sharp frame rather
+            # than replacing it with a smear. Threshold relative to what this
+            # camera produced when still.
+            self._sharp_ref = max(self._sharp_ref * 0.98, sharp)
+            if sharp < 0.35 * self._sharp_ref:
+                return False
+        else:
+            self._sharp_ref = sharp
         kps, desc = self._features(gray)
         if desc is None or len(kps) < self._min_inliers:
             # A blurred/dark preview must not erase a working frame; the
