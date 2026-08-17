@@ -496,3 +496,19 @@ def test_locate_not_visible_is_honest(rig):
     texts = _texts(resp.scene)
     assert any("not in view" in t for t in texts)
     assert not any(e.t == "target" for e in resp.scene.els)
+
+
+def test_save_calibration_preserves_nested_tables(tmp_path):
+    """A rewrite must keep [arm.ready_pose]-style sub-tables as tables (a
+    real config lost its poses to stringified dicts once)."""
+    import tomllib
+
+    from lstk_eye.config import CalibrationConfig, save_calibration
+
+    p = tmp_path / "cfg.toml"
+    p.write_text('[arm]\nbackend = "mock"\n\n[arm.ready_pose]\nshoulder_pan = 12.5\n')
+    save_calibration(CalibrationConfig(center_x=0.4, center_y=0.5, window_w=0.6, window_h=0.3), p)
+    data = tomllib.loads(p.read_text())
+    assert data["arm"]["backend"] == "mock"
+    assert data["arm"]["ready_pose"] == {"shoulder_pan": 12.5}
+    assert data["calibration"]["center_x"] == 0.4

@@ -454,12 +454,22 @@ def save_calibration(cal: CalibrationConfig, path: Path) -> Path:
     for key, value in data.items():
         if not isinstance(value, dict):
             lines.append(f"{key} = {_toml_value(value)}")
+
+    def emit(prefix: str, table: dict) -> None:
+        # Scalars first, then nested tables as dotted sections - so
+        # [arm.ready_pose] survives a rewrite as a table, not a string.
+        scalars = {k: v for k, v in table.items() if not isinstance(v, dict)}
+        nested = {k: v for k, v in table.items() if isinstance(v, dict)}
+        lines.append("")
+        lines.append(f"[{prefix}]")
+        for key, value in scalars.items():
+            lines.append(f"{key} = {_toml_value(value)}")
+        for key, sub in nested.items():
+            emit(f"{prefix}.{key}", sub)
+
     for section, table in data.items():
         if isinstance(table, dict):
-            lines.append("")
-            lines.append(f"[{section}]")
-            for key, value in table.items():
-                lines.append(f"{key} = {_toml_value(value)}")
+            emit(section, table)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
