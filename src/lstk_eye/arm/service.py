@@ -63,12 +63,7 @@ class ArmService:
         self._follow_lock = threading.Lock()
         self._park_due: float | None = None
         self._residual_deg = 0.0
-        self._gain_yaw = cfg.imu_gain
-        self._gain_pitch = cfg.imu_gain
-        self._turn_gyro_yaw = self._turn_gyro_pitch = 0.0
-        self._turn_pan0 = self._turn_tilt0 = 0.0
-        self._turn_active = False
-        self._turn_last_motion = 0.0
+
         self._source: TargetSource | None = None
         self._last_target: Target | None = None
         self._last_target_ts = 0.0
@@ -165,9 +160,7 @@ class ArmService:
             self._gyro.pop_delta()
             self._head_moved_at = 0.0
             self._last_anchor_ts = 0.0
-            self._turn_gyro_yaw = self._turn_gyro_pitch = 0.0
-            self._turn_pan0, self._turn_tilt0 = self._aim.pan, self._aim.tilt
-            self._turn_active = False
+
         log.info("arm target source -> %s", source.name if source else "none")
 
     def _rec_start(self, name: str) -> None:
@@ -486,25 +479,14 @@ class ArmService:
                     source.head_moved_at = now
             dyaw = max(-15.0, min(15.0, dyaw))
             dpitch = max(-15.0, min(15.0, dpitch))
-            # Adaptive feed-forward gain: the arm sits 30-40 cm from the head,
-            # so a head turn of theta needs a slightly different arm turn.
-            # Per turn, compare the head's rotation with the arm's final
-            # (vision-corrected) rotation and follow the ratio.
-            self._turn_gyro_yaw += dyaw
-            self._turn_gyro_pitch += dpitch
-            if not self._head_still:
-                self._turn_active = True
-                self._turn_last_motion = now
-            elif self._turn_active and now - self._turn_last_motion > 0.8:
-                self._turn_active = False
-                self._learn_gain()
             if abs(dyaw) > 0.02 or abs(dpitch) > 0.02:
                 # Feed-forward: the head turned by this much since the last
                 # tick; move the goal now. Vision re-anchors absolutely on the
                 # next registration, so integration error never accumulates.
+                g = self._cfg.imu_gain
                 lim_p, lim_t = self._aim.cfg.pan_limits, self._aim.cfg.tilt_limits
-                self._aim.pan = min(max(self._aim.pan + self._gain_yaw * dyaw, lim_p[0]), lim_p[1])
-                self._aim.tilt = min(max(self._aim.tilt + self._gain_pitch * dpitch, lim_t[0]), lim_t[1])
+                self._aim.pan = min(max(self._aim.pan + g * dyaw, lim_p[0]), lim_p[1])
+                self._aim.tilt = min(max(self._aim.tilt + g * dpitch, lim_t[0]), lim_t[1])
                 self._set_profile(fine=False)
                 self._locked = False
                 self._lock_streak = 0
@@ -671,24 +653,6 @@ class ArmService:
             return
         self._bus.write_goals({self._cfg.pan_joint: pan, self._cfg.tilt_joint: tilt})
         self._written = (pan, tilt)
-
-    def _learn_gain(self) -> None:
-        """End of a head turn + settle: ratio of the arm's total goal change
-        to the head's rotation over that turn refines the feed-forward gain
-        (EMA, clamped)."""
-        dp = self._aim.pan - self._turn_pan0
-        dt = self._aim.tilt - self._turn_tilt0
-        gy, gp = self._turn_gyro_yaw, self._turn_gyro_pitch
-        if abs(gy) > 8.0 and abs(dp) > 2.0 and self._residual_deg < 2.5:
-            r = max(0.6, min(1.5, dp / gy))
-            self._gain_yaw = 0.7 * self._gain_yaw + 0.3 * r
-        if abs(gp) > 6.0 and abs(dt) > 2.0 and self._residual_deg < 2.5:
-            r = max(0.6, min(1.5, dt / gp))
-            self._gain_pitch = 0.7 * self._gain_pitch + 0.3 * r
-        log.info("head-aim gain: yaw %.2f pitch %.2f (turn head %.1f/%.1f arm %.1f/%.1f)",
-                 self._gain_yaw, self._gain_pitch, gy, gp, dp, dt)
-        self._turn_gyro_yaw = self._turn_gyro_pitch = 0.0
-        self._turn_pan0, self._turn_tilt0 = self._aim.pan, self._aim.tilt
 
     def _sample_pose(self, now: float) -> None:
         try:
