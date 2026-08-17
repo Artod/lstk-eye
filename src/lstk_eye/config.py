@@ -225,6 +225,9 @@ class ArmConfig(BaseModel):
     # trajectory to the servos at this rate so motion is not quantized to
     # camera frames. 0 = follow inside the camera loop (tests/mock).
     follow_hz: float = 100.0
+    # After a mode ends, wait this long before parking: a mode switch
+    # (stop + start) hands the arm over in place instead of park-and-rise.
+    handover_grace_s: float = 0.4
     # Seconds for the glide between stances.
     stance_s: float = 1.8
     detector: Literal["yolo", "mock"] = "yolo"

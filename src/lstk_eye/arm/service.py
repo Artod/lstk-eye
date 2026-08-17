@@ -56,6 +56,7 @@ class ArmService:
         self._last_anchor_ts = 0.0
         self._follow_thread: threading.Thread | None = None
         self._follow_lock = threading.Lock()
+        self._park_due: float | None = None
         self._source: TargetSource | None = None
         self._last_target: Target | None = None
         self._last_target_ts = 0.0
@@ -127,16 +128,25 @@ class ArmService:
 
     def set_source(self, source: TargetSource | None) -> None:
         with self._lock:
+            had = self._source is not None or self._park_due is not None
             self._source = source
             self._last_target = None
             self._last_target_ts = 0.0
-            # A mode starting = rise to the ready stance; a mode ending =
-            # park in sleep. Servoing waits until the rise is complete.
-            self._begin_stance(self.rest if source is not None else self.sleep)
-            if source is not None:
-                self._rec_start(source.name)
-            else:
+            self._locked = False
+            self._lock_streak = 0
+            if source is None:
+                # A mode ending: park - but not immediately. Mode switches
+                # (protect -> manual) arrive as stop+start within a few ms;
+                # a short grace lets the next mode take over in place instead
+                # of a park-and-rise detour.
+                self._park_due = time.monotonic() + self._cfg.handover_grace_s
                 self._rec_stop()
+            else:
+                self._park_due = None
+                if not had:
+                    # From parked: rise to the ready stance first.
+                    self._begin_stance(self.rest)
+                self._rec_start(source.name)
         if self._gyro is not None:
             # Whatever the head did while no mode was listening is not a
             # command: start the fast channel from zero.
@@ -320,6 +330,9 @@ class ArmService:
         frame, ts = got
         with self._lock:
             source = self._source
+            if source is None and self._park_due is not None and time.monotonic() >= self._park_due:
+                self._park_due = None
+                self._begin_stance(self.sleep)
             if self._stance_len > 0.0 and self._stance_step(now):
                 # Rising/parking owns the joints; still refresh the overlay
                 # so the stream shows the camera during the move.
