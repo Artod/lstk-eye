@@ -12,6 +12,7 @@ calibration time), so raw Present_Position is already offset-corrected.
 
 import json
 import logging
+import threading
 import time
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -181,8 +182,13 @@ class FeetechArm(ArmBus):
         return (c.min_deg, c.max_deg)
 
     _RETRIES = 3  # half-duplex bus: a dropped reply now and then is normal
+    _io_lock = threading.Lock()  # loop thread reads, follower thread writes
 
     def read_positions(self) -> dict[str, float]:
+        with self._io_lock:
+            return self._read_positions()
+
+    def _read_positions(self) -> dict[str, float]:
         last = None
         for _ in range(self._RETRIES):
             res = self._reader.txRxPacket()
@@ -204,6 +210,10 @@ class FeetechArm(ArmBus):
         raise HardwareError(f"arm position read failed ({last})")
 
     def write_goals(self, goals: dict[str, float]) -> None:
+        with self._io_lock:
+            self._write_goals(goals)
+
+    def _write_goals(self, goals: dict[str, float]) -> None:
         writer = self._scs.GroupSyncWrite(self._port, self._ph, _ADDR_GOAL_POSITION, 2)
         for name, deg in goals.items():
             c = self._cal[name]

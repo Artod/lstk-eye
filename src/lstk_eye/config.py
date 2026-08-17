@@ -220,6 +220,11 @@ class ArmConfig(BaseModel):
     # after "stop". Empty = use whatever pose the arm had at server start.
     ready_pose: dict[str, float] = Field(default_factory=dict)
     sleep_pose: dict[str, float] = Field(default_factory=dict)
+    # Setpoint stream rate to the servos (own thread). The camera loop
+    # decides WHERE to aim at ~30 Hz; the follower interpolates the
+    # trajectory to the servos at this rate so motion is not quantized to
+    # camera frames. 0 = follow inside the camera loop (tests/mock).
+    follow_hz: float = 100.0
     # Seconds for the glide between stances.
     stance_s: float = 1.8
     detector: Literal["yolo", "mock"] = "yolo"
@@ -264,7 +269,10 @@ class ArmConfig(BaseModel):
     # frame registers; below it (micro-motion of a living head) vision
     # keeps correcting continuously.
     head_turn_dps: float = 30.0
-    servo_acceleration: int = 254  # Feetech ACC register (x100 steps/s^2)
+    # Feetech ACC register (x100 steps/s^2). 0 = no servo-side ramp: the
+    # servo follows our setpoint stream directly, and smoothness comes from
+    # the trajectory profile - preferred with a high follow_hz.
+    servo_acceleration: int = 0
     servo_p: int = 16
     servo_d: int = 32
     # Trajectory generator between the current command and the desired aim:
@@ -387,6 +395,7 @@ class AppConfig(BaseSettings):
                         "backend": "none" if self.arm.backend == "none" else "mock",
                         "detector": "mock",
                         "gaze_matcher": "sift",  # no torch in the mock profile
+                        "follow_hz": 0.0,  # deterministic: follow inside the loop
                         "stance_s": 0.0,  # a simulated arm needs no glide time
                     }
                 ),

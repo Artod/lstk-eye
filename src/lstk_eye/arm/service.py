@@ -54,6 +54,8 @@ class ArmService:
         self._head_still = True
         self._head_moved_at = 0.0
         self._last_anchor_ts = 0.0
+        self._follow_thread: threading.Thread | None = None
+        self._follow_lock = threading.Lock()
         self._source: TargetSource | None = None
         self._last_target: Target | None = None
         self._last_target_ts = 0.0
@@ -244,6 +246,26 @@ class ArmService:
             return
         self._thread = threading.Thread(target=self._run, name="arm-loop", daemon=True)
         self._thread.start()
+        if self._cfg.follow_hz > 0:
+            self._follow_thread = threading.Thread(
+                target=self._follow_run, name="arm-follow", daemon=True
+            )
+            self._follow_thread.start()
+
+    def _follow_run(self) -> None:
+        period = 1.0 / self._cfg.follow_hz
+        last = time.monotonic()
+        while not self._stop.is_set():
+            now = time.monotonic()
+            with self._lock:
+                active = self._source is not None and self._stance_len == 0.0
+            if active:
+                try:
+                    self._follow(now, dt=now - last)
+                except Exception:
+                    log.exception("arm follower")
+            last = now
+            time.sleep(max(0.0, period - (time.monotonic() - now)))
 
     def stop(self) -> None:
         self._stop.set()
@@ -251,6 +273,8 @@ class ArmService:
             self._gyro.stop()
         if self._thread is not None:
             self._thread.join(timeout=2.0)
+        if self._follow_thread is not None:
+            self._follow_thread.join(timeout=1.0)
         self._rec_stop()
         # Park and go limp: a server that exits must not leave the arm
         # frozen mid-air under torque.
@@ -457,7 +481,7 @@ class ArmService:
             self._locked = False
             self._lock_streak = 0
 
-        if source is not None and self._stance_len == 0.0:
+        if source is not None and self._stance_len == 0.0 and self._follow_thread is None:
             self._follow(now)
         self._t_io = (time.perf_counter() - t_io0) * 1000
 
@@ -548,12 +572,15 @@ class ArmService:
         for tr in (self._traj_pan, self._traj_tilt):
             tr.v_max, tr.a_max = v, a
 
-    def _follow(self, now: float) -> None:
+    def _follow(self, now: float, dt: float | None = None) -> None:
         """Advance the smooth setpoints toward the desired aim and send them
         to the servos (only when they actually moved)."""
-        dt = min(max(now - self._last_tick, 0.0), 0.1) if self._last_tick else 0.0
-        pan = self._traj_pan.advance(self._aim.pan, dt)
-        tilt = self._traj_tilt.advance(self._aim.tilt, dt)
+        if dt is None:
+            dt = min(max(now - self._last_tick, 0.0), 0.1) if self._last_tick else 0.0
+        dt = min(max(dt, 0.0), 0.1)
+        with self._follow_lock:
+            pan = self._traj_pan.advance(self._aim.pan, dt)
+            tilt = self._traj_tilt.advance(self._aim.tilt, dt)
         if self._written is not None and abs(pan - self._written[0]) < 0.05 and abs(
             tilt - self._written[1]
         ) < 0.05:
