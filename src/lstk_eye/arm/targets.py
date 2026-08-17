@@ -160,7 +160,7 @@ class GazeTargetSource(TargetSource):
         gaze_xy: tuple[float, float],
         stale_s: float = 1.5,
         tracker: PointTracker | None = None,
-        min_local_support: int = 3,
+        min_local_support: int = 2,
         jump_frac: float = 0.2,
         async_registration: bool = True,
         history: int = 12,
@@ -194,6 +194,8 @@ class GazeTargetSource(TargetSource):
         self.head_moved_at = 0.0
         self._votes: list[tuple[float, float, float]] = []
         self._votes_turn_ts = -1.0
+        self._best_rejected = None
+        self._patience_s = 1.5
         self._eye_features_async = eye_features_async and async_registration
         self._eye_pending: np.ndarray | None = None  # raw eye frame awaiting features
         # Set by the owner (arm service): False while the arm is moving -
@@ -351,13 +353,32 @@ class GazeTargetSource(TargetSource):
         return sharp >= self.reg_sharp_ratio * self._arm_sharp_ref
 
     def _apply_registration(self, fid: int, ver: int, m, w: int, h: int) -> None:
-        if m is None or m.local_support < self._min_local:
-            # Failed, or matched only on surroundings (wall parallax): not a
-            # vote. Let a fresh eye frame retry.
+        if m is None:
             with self._lock:
                 if self._registered_version == ver:
                     self._registered_version = ver - 1
             return
+        if m.local_support < self._min_local:
+            # Matched only on surroundings (wall parallax): not a vote - but
+            # remember the best such registration. A smooth target (white
+            # paper on a white cover) may never yield local support; after a
+            # patience window it is better to anchor on the surroundings
+            # than to leave the arm on the gyro alone.
+            eye_ts = self._eye_ts_by_version.get(ver, self._eye_ts)
+            if eye_ts > self.head_moved_at and (
+                self._best_rejected is None or m.local_support >= self._best_rejected[1].local_support
+            ):
+                self._best_rejected = (eye_ts, m, fid, ver)
+            now = time.monotonic()
+            no_anchor_yet = self._votes_turn_ts != self.head_moved_at or not self._votes
+            if not (no_anchor_yet and now - self.head_moved_at > self._patience_s):
+                with self._lock:
+                    if self._registered_version == ver:
+                        self._registered_version = ver - 1
+                return
+            # Patience expired with nothing better: promote the best rejected.
+            eye_ts, m, fid, ver = self._best_rejected
+            self._best_rejected = None
         # Robust anchor: every registration since the last head turn votes,
         # weighted by how well the gaze point itself was matched (local
         # support). The anchor is the weighted median of the votes: the
@@ -375,6 +396,7 @@ class GazeTargetSource(TargetSource):
         if self._votes_turn_ts != self.head_moved_at:
             self._votes = []
             self._votes_turn_ts = self.head_moved_at
+            self._best_rejected = None
         weight = 1.0 + float(m.local_support) ** 2
         self._votes.append((m.x, m.y, weight))
         self._votes = self._votes[-12:]
