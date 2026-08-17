@@ -247,6 +247,13 @@ class ArmConfig(BaseModel):
     imu_pitch_axis: str = "y"
     # Head degrees -> arm degrees. ~1.0 for far targets (arm near the head).
     imu_gain: float = 1.0
+    # With the gyro as the primary command, vision is a smooth drift
+    # correction: each fresh measurement bleeds this fraction of the
+    # residual into the goal per tick (capped in degrees) - no jumps, no
+    # profile switching. Lower fraction while the head is turning.
+    vision_blend: float = 0.15
+    vision_blend_moving: float = 0.05
+    vision_blend_cap_deg: float = 1.5
     servo_acceleration: int = 254  # Feetech ACC register (x100 steps/s^2)
     servo_p: int = 16
     servo_d: int = 32

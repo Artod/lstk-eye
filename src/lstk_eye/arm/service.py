@@ -51,6 +51,7 @@ class ArmService:
         # goal every tick, ahead of the next vision registration.
         self._gyro = gyro
         self._gyro_deg = 0.0  # feed-forward applied since the last registration
+        self._head_still = True
         self._source: TargetSource | None = None
         self._last_target: Target | None = None
         self._last_target_ts = 0.0
@@ -313,7 +314,30 @@ class ArmService:
                 source.arm_settled = self._settled()
 
         self._t_cmd = 0.0
-        if target is not None and fresh:
+        gyro_driven = (
+            source is not None
+            and self._gyro is not None
+            and getattr(source, "uses_head_gyro", False)
+            and self._gyro.alive
+        )
+        if target is not None and fresh and gyro_driven:
+            # Complementary: gyro is the command, vision corrects drift by
+            # bleeding a fraction of the residual per tick (smooth, no
+            # discrete retargets, no lock/profile switching).
+            self._last_target_ts = now
+            self._pursued = False
+            m_pan, m_tilt = self._pose_at(ts - self._cfg.camera_latency_s)
+            g_pan, g_tilt = self._aim.preview_from(m_pan, m_tilt, target.x, target.y)
+            k = self._cfg.vision_blend if self._head_still else self._cfg.vision_blend_moving
+            cap = self._cfg.vision_blend_cap_deg
+            lim_p, lim_t = self._aim.cfg.pan_limits, self._aim.cfg.tilt_limits
+            dp = max(-cap, min(cap, k * (g_pan - self._aim.pan)))
+            dt_ = max(-cap, min(cap, k * (g_tilt - self._aim.tilt)))
+            self._aim.pan = min(max(self._aim.pan + dp, lim_p[0]), lim_p[1])
+            self._aim.tilt = min(max(self._aim.tilt + dt_, lim_t[0]), lim_t[1])
+            self._set_profile(fine=False)
+            self._t_cmd = 1.0
+        elif target is not None and fresh:
             self._last_target_ts = now
             self._pursued = False
             m_pan, m_tilt = self._pose_at(ts - self._cfg.camera_latency_s)
@@ -342,6 +366,7 @@ class ArmService:
             and self._stance_len == 0.0
         ):
             dyaw, dpitch = self._gyro.pop_delta()
+            self._head_still = abs(dyaw) < 0.15 and abs(dpitch) < 0.15  # < ~5 deg/s
             if abs(dyaw) > 0.02 or abs(dpitch) > 0.02:
                 # Feed-forward: the head turned by this much since the last
                 # tick; move the goal now. Vision re-anchors absolutely on the
