@@ -149,7 +149,7 @@ class GazeTargetSource(TargetSource):
         gaze_xy: tuple[float, float],
         stale_s: float = 1.5,
         tracker: PointTracker | None = None,
-        min_local_support: int = 2,
+        min_local_support: int = 4,
         jump_frac: float = 0.2,
         async_registration: bool = True,
         history: int = 12,
