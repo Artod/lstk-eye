@@ -174,6 +174,9 @@ class GazeTargetSource(TargetSource):
         self._jump_votes = jump_votes
         self._pending: tuple[float, float] | None = None
         self.last_reg_latency_ms = 0.0  # eye frame arrival -> anchor applied
+        # Set by the owner (arm service): monotonic time of the last head turn.
+        self.head_moved_at = 0.0
+        self.still_jump = 0.08  # frame fraction (~5 deg) - a jump while still needs a second vote
         # Capture time (monotonic) of the eye frame behind the current anchor:
         # lets the owner ignore anchors that predate the last head turn.
         self.anchor_eye_ts = 0.0
@@ -343,15 +346,22 @@ class GazeTargetSource(TargetSource):
                     if self._registered_version == ver:
                         self._registered_version = ver - 1
             return
-        if self._jump_votes > 1 and self._tracker.alive and self._tracker.point is not None:
-            # Optional (SIFT-era) guard: a big jump needs agreeing
-            # registrations in a row. Off by default with LightGlue - it
-            # cost a full eye-frame cycle on every deliberate head turn.
+        # Outlier guard, ONLY while the head is still: the current anchor and
+        # this registration both postdate the last head turn, so the gaze
+        # has not moved - a registration that lands far (> still_jump) from
+        # the tracked point is a mismatch unless a second one agrees. After
+        # a turn the first registration is accepted at once (no delay).
+        eye_ts_new = self._eye_ts_by_version.get(ver, self._eye_ts)
+        still = self.anchor_eye_ts > self.head_moved_at and eye_ts_new > self.head_moved_at
+        if still and self._tracker.alive and self._tracker.point is not None:
             tx, ty = self._tracker.point
-            far = abs(m.x - tx / w) > self._jump or abs(m.y - ty / h) > self._jump
+            far = abs(m.x - tx / w) > self.still_jump or abs(m.y - ty / h) > self.still_jump
             if far:
-                if self._pending is None or abs(self._pending[0] - m.x) > 0.1 or abs(self._pending[1] - m.y) > 0.1:
+                if self._pending is None or abs(self._pending[0] - m.x) > 0.05 or abs(self._pending[1] - m.y) > 0.05:
                     self._pending = (m.x, m.y)
+                    with self._lock:
+                        if self._registered_version == ver:
+                            self._registered_version = ver - 1  # ask for another look
                     return
                 self._pending = None
             else:
