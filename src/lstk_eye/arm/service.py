@@ -314,10 +314,14 @@ class ArmService:
                 # re-steering on every frame's pairing jitter mid-swing.
                 g_pan, g_tilt = self._aim.preview_from(m_pan, m_tilt, tx, ty)
                 diff = max(abs(g_pan - self._aim.pan), abs(g_tilt - self._aim.tilt))
-                bar = self._cfg.retarget_deg if self._settled() else self._cfg.retarget_moving_deg
+                settled = self._settled()
+                bar = self._cfg.retarget_deg if settled else self._cfg.retarget_moving_deg
                 if diff > bar:
                     self._aim.aim_from(m_pan, m_tilt, tx, ty)
                     self._t_cmd = 1.0
+                    # Sniper finish: a small correction from rest is flown
+                    # gently; a big one (new target) at full profile.
+                    self._set_profile(fine=settled and diff <= self._cfg.fine_deg)
         elif target is not None:
             pass  # holding the last decision until the camera refreshes
         elif (
@@ -417,6 +421,7 @@ class ArmService:
             self._lock_streak = 0
         if self._lock_streak >= cfg.lock_in_frames:
             self._locked = True
+            self._set_profile(fine=False)
             # Freeze ON the target: the goal becomes the target's absolute
             # angle as seen from the pose the frame was taken at (full
             # correction, no gain), so a stale far-off desired aim cannot
@@ -458,6 +463,13 @@ class ArmService:
         tx += cfg.pan_sign * v_pan * cfg.lead_s / cfg.hfov_deg
         ty += cfg.tilt_sign * v_tilt * cfg.lead_s / cfg.vfov_deg
         return tx, ty
+
+    def _set_profile(self, fine: bool) -> None:
+        cfg = self._cfg
+        v = cfg.fine_v_max if fine else cfg.traj_v_max
+        a = cfg.fine_a_max if fine else cfg.traj_a_max
+        for tr in (self._traj_pan, self._traj_tilt):
+            tr.v_max, tr.a_max = v, a
 
     def _follow(self, now: float) -> None:
         """Advance the smooth setpoints toward the desired aim and send them

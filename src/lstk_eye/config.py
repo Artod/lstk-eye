@@ -249,7 +249,13 @@ class ArmConfig(BaseModel):
     # - a genuinely new gaze/target, not measurement noise. While the arm
     # is swinging, frame<->pose pairing is noisier, so the bar is higher.
     retarget_deg: float = 1.5
-    retarget_moving_deg: float = 5.0
+    retarget_moving_deg: float = 12.0
+    # Sniper finish: once the arm has settled, residual corrections smaller
+    # than fine_deg are flown at a gentle profile (fine_v_max deg/s) - fast
+    # slew to the area, calm precise finish, no twitching at the target.
+    fine_deg: float = 6.0
+    fine_v_max: float = 60.0
+    fine_a_max: float = 400.0
     # Lead compensation: aim where the target will be after this long
     # (camera + servo latency), from its estimated angular velocity. Off by
     # default: in closed-loop simulation the estimate added wobble without
