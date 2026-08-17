@@ -9,6 +9,7 @@ from lstk_eye.protocol.messages import (
     DisplayScene,
     EventRequest,
     HealthResponse,
+    LineEl,
     PhotoAck,
     SceneResponse,
     TargetEl,
@@ -30,6 +31,7 @@ __all__ = [
     "PhotoAck",
     "SceneResponse",
     "TargetEl",
+    "LineEl",
     "TriEl",
     "TextEl",
 ]

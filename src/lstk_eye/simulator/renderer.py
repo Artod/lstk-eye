@@ -19,6 +19,7 @@ from lstk_eye.protocol import (
     ArrowEl,
     ChevronEl,
     DisplayScene,
+    LineEl,
     TargetEl,
     TextEl,
     TriEl,
@@ -84,18 +85,28 @@ def _draw_target(draw: ImageDraw.ImageDraw, el: TargetEl) -> None:
 
 
 def _draw_tri(draw: ImageDraw.ImageDraw, el: TriEl) -> None:
-    """Upward triangle outline; below a small radius it collapses into three
-    2x2 dots (mirrors the firmware's draw_tri)."""
-    pts = []
+    """Predator emblem: three open-corner sides + three inner dots; below a
+    small radius only the dots remain (mirrors the firmware's draw_tri)."""
+    v = []
     for deg in (-90.0, 150.0, 30.0):
         a = math.radians(deg)
-        pts.append((el.x + round(math.cos(a) * el.r), el.y + round(math.sin(a) * el.r)))
+        v.append((el.x + math.cos(a) * el.r, el.y + math.sin(a) * el.r))
     if el.r > 7:
-        draw.polygon(pts, outline=255)
-    else:
-        for vx, vy in pts:
-            draw.rectangle([vx, vy, vx + 1, vy + 1], fill=255)
+        for i in range(3):
+            (ax, ay), (bx, by) = v[i], v[(i + 1) % 3]
+            p0 = (ax + (bx - ax) * 0.18, ay + (by - ay) * 0.18)
+            p1 = (ax + (bx - ax) * 0.82, ay + (by - ay) * 0.82)
+            draw.line([p0, p1], fill=255, width=2 if el.r >= 14 else 1)
+    rd = max(3.0, el.r * 0.42) if el.r > 7 else max(2.0, float(el.r))
+    for deg in (-90.0, 150.0, 30.0):
+        a = math.radians(deg)
+        dx, dy = round(el.x + math.cos(a) * rd), round(el.y + math.sin(a) * rd)
+        draw.rectangle([dx - 1, dy - 1, dx, dy], fill=255)
     draw.point((el.x, el.y), fill=255)
+
+
+def _draw_line(draw: ImageDraw.ImageDraw, el: LineEl) -> None:
+    draw.line([(el.x, el.y), (el.x1, el.y1)], fill=255)
 
 
 def _draw_chevron(draw: ImageDraw.ImageDraw, el: ChevronEl) -> None:
@@ -147,6 +158,8 @@ def render_scene(scene: DisplayScene, scale: int = 4) -> Image.Image:
             _draw_target(draw, el)
         elif isinstance(el, TriEl):
             _draw_tri(draw, el)
+        elif isinstance(el, LineEl):
+            _draw_line(draw, el)
     if scale != 1:
         img = img.resize((DISPLAY_W * scale, DISPLAY_H * scale), Image.Resampling.NEAREST)
     return img

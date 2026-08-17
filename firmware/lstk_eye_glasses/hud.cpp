@@ -109,25 +109,41 @@ void draw_target(int x, int y, int r) {
   display.drawFastVLine(x1, y1 - arm + 1, arm, SSD1306_WHITE);
 }
 
-// Predator-style reticle: an upward triangle of circumradius r around
-// (x, y). Wide = a full outline; as it contracts past kTriDotsR it
-// collapses into three small dots (the film's three laser points) plus a
+// Predator reticle (the film's emblem): three separate sides with open
+// corners and three dots inside. As r contracts the sides fly inward on
+// their own; below kTriDotsR only the three dots remain, tight, plus the
 // center pixel. r tweens between scenes.
 constexpr int kTriDotsR = 7;
 void draw_tri(int x, int y, int r) {
   const float ang[3] = {-90.0f, 150.0f, 30.0f};
-  int vx[3], vy[3];
+  float vx[3], vy[3];
   for (int i = 0; i < 3; ++i) {
     const float a = ang[i] * DEG_TO_RAD;
-    vx[i] = x + lroundf(cosf(a) * r);
-    vy[i] = y + lroundf(sinf(a) * r);
+    vx[i] = x + cosf(a) * r;
+    vy[i] = y + sinf(a) * r;
   }
   if (r > kTriDotsR) {
-    display.drawTriangle(vx[0], vy[0], vx[1], vy[1], vx[2], vy[2], SSD1306_WHITE);
-  } else {
+    // Each side from 18% to 82% of its length: open corners.
     for (int i = 0; i < 3; ++i) {
-      display.fillRect(vx[i], vy[i], 2, 2, SSD1306_WHITE);
+      const int j = (i + 1) % 3;
+      const float ax = vx[i] + (vx[j] - vx[i]) * 0.18f, ay = vy[i] + (vy[j] - vy[i]) * 0.18f;
+      const float bx = vx[i] + (vx[j] - vx[i]) * 0.82f, by = vy[i] + (vy[j] - vy[i]) * 0.82f;
+      display.drawLine(lroundf(ax), lroundf(ay), lroundf(bx), lroundf(by), SSD1306_WHITE);
+      if (r >= 14) {  // thicken large sides by one pixel toward the center
+        const float cx = (ax + bx) / 2, cy = (ay + by) / 2;
+        const float nx = x - cx, ny = y - cy;
+        const float nl = sqrtf(nx * nx + ny * ny) + 1e-3f;
+        display.drawLine(lroundf(ax + nx / nl), lroundf(ay + ny / nl),
+                         lroundf(bx + nx / nl), lroundf(by + ny / nl), SSD1306_WHITE);
+      }
     }
+  }
+  // Inner dots on a smaller triangle (same orientation), 2x2 each.
+  const float rd = r > kTriDotsR ? max(3.0f, r * 0.42f) : max(2.0f, (float)r);
+  for (int i = 0; i < 3; ++i) {
+    const float a = ang[i] * DEG_TO_RAD;
+    display.fillRect(lroundf(x + cosf(a) * rd) - 1, lroundf(y + sinf(a) * rd) - 1, 2, 2,
+                     SSD1306_WHITE);
   }
   display.drawPixel(x, y, SSD1306_WHITE);
 }
@@ -167,6 +183,8 @@ void render_els(JsonArray els, const MarkerState* ov) {
       } else {
         draw_target(el["x"] | 64, el["y"] | 32, el["r"] | 12);
       }
+    } else if (strcmp(t, "line") == 0) {
+      display.drawLine(el["x"] | 0, el["y"] | 0, el["x1"] | 0, el["y1"] | 0, SSD1306_WHITE);
     } else if (strcmp(t, "tri") == 0) {
       if (ov != nullptr && !marker_done) {
         draw_tri(ov->x, ov->y, ov->r);

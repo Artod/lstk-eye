@@ -70,6 +70,16 @@ class ChevronEl(BaseModel):
     y: int = -1
 
 
+class LineEl(BaseModel):
+    """A 1 px line from (x, y) to (x1, y1) - HUD furniture (scales, ticks)."""
+
+    t: Literal["line"] = "line"
+    x: int
+    y: int
+    x1: int
+    y1: int
+
+
 class TriEl(BaseModel):
     """Predator-style reticle: three ticks at the vertices of a triangle of
     circumradius ``r`` around ``x, y`` plus a center dot. Wide while
@@ -91,7 +101,7 @@ class TargetEl(BaseModel):
     r: int = 12
 
 
-DisplayElement = Annotated[TextEl | ArrowEl | ChevronEl | TargetEl | TriEl, Field(discriminator="t")]
+DisplayElement = Annotated[TextEl | ArrowEl | ChevronEl | TargetEl | TriEl | LineEl, Field(discriminator="t")]
 
 
 class DisplayScene(BaseModel):

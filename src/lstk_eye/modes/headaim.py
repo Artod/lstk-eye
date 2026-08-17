@@ -10,7 +10,7 @@ point of their view is being carried across.
 from lstk_eye.arm.targets import GazeTargetSource
 from lstk_eye.modes.base import Mode, ModeContext, ModeSpec
 from lstk_eye.pipeline.factories import create_gaze_matcher
-from lstk_eye.protocol import DisplayScene, TextEl, TriEl
+from lstk_eye.protocol import DisplayScene, LineEl, TextEl, TriEl
 
 _HINT = "say stop / 2click"
 
@@ -30,7 +30,7 @@ class HeadAimMode(Mode):
     # gaze point that breathe with the machine's state - wide while slewing,
     # contracting as the vision residual closes, tight on lock. The firmware
     # tweens the radius between scenes, so the motion reads as continuous.
-    _R_MIN, _R_MAX = 4, 22
+    _R_MIN, _R_MAX = 4, 15
 
     def _scene(self, line: str) -> DisplayScene:
         comp = self.ctx.composer
@@ -52,12 +52,32 @@ class HeadAimMode(Mode):
         else:
             self._r = self._R_MAX
             word = line.lower().split()[0] if line.strip() else "aim"
-        # No top label: the triangle owns the view. One lowercase word at the
-        # bottom-left; the residual (deg) bottom-right while converging.
-        els = [TriEl(x=cx, y=cy, r=self._r), TextEl(x=comp.x0, y=comp.status_y, text=word)]
+        x0, x1, y0 = comp.x0, comp.x1, comp.y0
+        els: list = [
+            TextEl(x=x0, y=y0, text=word),
+            TriEl(x=cx, y=cy, r=self._r),
+        ]
+        # HUD furniture: a left elevation scale and a bottom azimuth scale
+        # with the arm's current pointing as a moving tick (cinema clutter,
+        # but true data - joint angles inside their cones).
+        top, bot = y0 + 10, comp.status_y - 3
+        els.append(LineEl(x=x0 + 1, y=top, x1=x0 + 1, y1=bot))
+        for yy in range(top, bot + 1, 6):
+            els.append(LineEl(x=x0 + 1, y=yy, x1=x0 + 3, y1=yy))
+        els.append(LineEl(x=x0 + 8, y=bot + 2, x1=x1 - 8, y1=bot + 2))
+        for xx in range(x0 + 8, x1 - 7, 8):
+            els.append(LineEl(x=xx, y=bot + 2, x1=xx, y1=bot))
+        if st is not None and self.ctx.arm is not None:
+            cone = self.ctx.arm.cones  # (pan_lo, pan_hi, tilt_lo, tilt_hi)
+            fy = (st.tilt - cone[2]) / max(cone[3] - cone[2], 1e-6)
+            fx = (st.pan - cone[0]) / max(cone[1] - cone[0], 1e-6)
+            ty = int(bot - min(max(fy, 0.0), 1.0) * (bot - top))
+            tx = int(x0 + 8 + min(max(fx, 0.0), 1.0) * (x1 - 8 - (x0 + 8)))
+            els.append(LineEl(x=x0, y=ty, x1=x0 + 5, y1=ty))
+            els.append(LineEl(x=tx, y=bot - 1, x1=tx, y1=bot + 3))
         if st is not None and phase in ("acquiring", "locked"):
-            err = f"{st.residual_deg:.1f}"
-            els.append(TextEl(x=comp.x1 - 6 * len(err), y=comp.status_y, text=err))
+            txt = f"delta {st.residual_deg:.1f}"
+            els.append(TextEl(x=x1 - 6 * len(txt), y=comp.status_y, text=txt))
         return DisplayScene(seq=self.ctx.next_seq(), els=els)
 
     def start(self) -> DisplayScene:

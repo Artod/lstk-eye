@@ -246,6 +246,12 @@ class ArmService:
     def gyro(self):
         return self._gyro
 
+    @property
+    def cones(self) -> tuple[float, float, float, float]:
+        """(pan_lo, pan_hi, tilt_lo, tilt_hi) - the aim cone in joint degrees."""
+        p, t = self._aim.cfg.pan_limits, self._aim.cfg.tilt_limits
+        return (p[0], p[1], t[0], t[1])
+
     def status(self) -> ArmStatus:
         with self._lock:
             src = self._source
