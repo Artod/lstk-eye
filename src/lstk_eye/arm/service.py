@@ -52,6 +52,7 @@ class ArmService:
         self._gyro = gyro
         self._gyro_deg = 0.0  # feed-forward applied since the last registration
         self._head_still = True
+        self._head_moved_at = 0.0
         self._source: TargetSource | None = None
         self._last_target: Target | None = None
         self._last_target_ts = 0.0
@@ -323,9 +324,19 @@ class ArmService:
         if target is not None and fresh and gyro_driven:
             # Complementary: gyro is the command, vision corrects drift by
             # bleeding a fraction of the residual per tick (smooth, no
-            # discrete retargets, no lock/profile switching).
+            # discrete retargets, no lock/profile switching). While the head
+            # is turning - and until an anchor computed from an eye frame
+            # taken AFTER the turn arrives - the tracked point still sits on
+            # the previous gaze target, so vision stays silent.
             self._last_target_ts = now
             self._pursued = False
+        if (
+            target is not None
+            and fresh
+            and gyro_driven
+            and self._head_still
+            and getattr(source, "anchor_eye_ts", 0.0) > self._head_moved_at + 0.03
+        ):
             m_pan, m_tilt = self._pose_at(ts - self._cfg.camera_latency_s)
             g_pan, g_tilt = self._aim.preview_from(m_pan, m_tilt, target.x, target.y)
             k = self._cfg.vision_blend if self._head_still else self._cfg.vision_blend_moving
@@ -337,7 +348,7 @@ class ArmService:
             self._aim.tilt = min(max(self._aim.tilt + dt_, lim_t[0]), lim_t[1])
             self._set_profile(fine=False)
             self._t_cmd = 1.0
-        elif target is not None and fresh:
+        elif target is not None and fresh and not gyro_driven:
             self._last_target_ts = now
             self._pursued = False
             m_pan, m_tilt = self._pose_at(ts - self._cfg.camera_latency_s)
@@ -367,6 +378,8 @@ class ArmService:
         ):
             dyaw, dpitch = self._gyro.pop_delta()
             self._head_still = abs(dyaw) < 0.15 and abs(dpitch) < 0.15  # < ~5 deg/s
+            if not self._head_still:
+                self._head_moved_at = now
             if abs(dyaw) > 0.02 or abs(dpitch) > 0.02:
                 # Feed-forward: the head turned by this much since the last
                 # tick; move the goal now. Vision re-anchors absolutely on the

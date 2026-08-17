@@ -174,6 +174,10 @@ class GazeTargetSource(TargetSource):
         self._jump_votes = jump_votes
         self._pending: tuple[float, float] | None = None
         self.last_reg_latency_ms = 0.0  # eye frame arrival -> anchor applied
+        # Capture time (monotonic) of the eye frame behind the current anchor:
+        # lets the owner ignore anchors that predate the last head turn.
+        self.anchor_eye_ts = 0.0
+        self._eye_ts_by_version: dict[int, float] = {}
         self._eye_features_async = eye_features_async and async_registration
         self._eye_pending: np.ndarray | None = None  # raw eye frame awaiting features
         # Set by the owner (arm service): False while the arm is moving -
@@ -206,17 +210,21 @@ class GazeTargetSource(TargetSource):
         gets its response (and starts the next capture) ~25 ms sooner."""
         if self._eye_features_async:
             with self._lock:
-                self._eye_pending = gray  # newest wins; older unprocessed frames are dropped
+                self._eye_pending = (gray, time.monotonic())  # newest wins
                 self._reg_wake.notify_all()
             return
         self._ingest_eye(gray)
 
-    def _ingest_eye(self, gray: np.ndarray) -> None:
+    def _ingest_eye(self, gray: np.ndarray, captured_at: float | None = None) -> None:
         if self._matcher.set_eye_frame(gray):
             with self._lock:
                 self._eye_ts = time.monotonic()
                 self.eye_frames += 1
                 self._eye_version += 1
+                self._eye_ts_by_version[self._eye_version] = captured_at or self._eye_ts
+                if len(self._eye_ts_by_version) > 32:
+                    for k in sorted(self._eye_ts_by_version)[:-32]:
+                        del self._eye_ts_by_version[k]
                 self._reg_wake.notify_all()
 
     # --- registration worker -----------------------------------------------
@@ -231,7 +239,7 @@ class GazeTargetSource(TargetSource):
                 eye = self._eye_pending
                 self._eye_pending = None
             if eye is not None:
-                self._ingest_eye(eye)  # extraction outside the HTTP path
+                self._ingest_eye(eye[0], eye[1])  # extraction outside the HTTP path
                 continue
             with self._lock:
                 if self._req is None:
@@ -346,6 +354,7 @@ class GazeTargetSource(TargetSource):
                 self._pending = None
         self.last_inliers = m.inliers
         self.last_reg_latency_ms = (time.monotonic() - self._eye_ts) * 1000
+        self.anchor_eye_ts = self._eye_ts_by_version.get(ver, self._eye_ts)
         # Seed the tracker on the frame the registration was computed on,
         # then replay Lucas-Kanade through every frame captured since.
         with self._lock:
