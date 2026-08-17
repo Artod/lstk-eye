@@ -178,6 +178,10 @@ class GazeTargetSource(TargetSource):
         # lets the owner ignore anchors that predate the last head turn.
         self.anchor_eye_ts = 0.0
         self._eye_ts_by_version: dict[int, float] = {}
+        # Set by the owner: monotonic time of the last head turn. A new
+        # registration is smoothed into the track only if no turn happened
+        # since the previous one (else it IS the new gaze - replace).
+        self.head_moved_at = 0.0
         self._eye_features_async = eye_features_async and async_registration
         self._eye_pending: np.ndarray | None = None  # raw eye frame awaiting features
         # Set by the owner (arm service): False while the arm is moving -
@@ -360,7 +364,9 @@ class GazeTargetSource(TargetSource):
         # new registration close to the tracked point refines it (EMA) rather
         # than replacing it - registrations alternate between local/global
         # models by a few pixels and each swap would otherwise be a jump.
-        if self._tracker.alive and self._tracker.point is not None:
+        eye_ts = self._eye_ts_by_version.get(ver, self._eye_ts)
+        no_turn_between = self.anchor_eye_ts > self.head_moved_at and eye_ts > self.head_moved_at
+        if no_turn_between and self._tracker.alive and self._tracker.point is not None:
             tx, ty = self._tracker.point
             if abs(m.x - tx / w) < self._jump and abs(m.y - ty / h) < self._jump:
                 m = m.__class__(

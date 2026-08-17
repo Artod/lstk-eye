@@ -476,6 +476,8 @@ class ArmService:
             self._head_still = rate < self._cfg.head_turn_dps
             if not self._head_still:
                 self._head_moved_at = now
+                if hasattr(source, "head_moved_at"):
+                    source.head_moved_at = now
             dyaw = max(-15.0, min(15.0, dyaw))
             dpitch = max(-15.0, min(15.0, dpitch))
             if abs(dyaw) > 0.02 or abs(dpitch) > 0.02:
