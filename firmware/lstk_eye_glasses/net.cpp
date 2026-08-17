@@ -48,7 +48,15 @@ NetResult request(const String& path, const char* content_type,
     r.code = HTTPC_ERROR_CONNECTION_REFUSED;
     return r;
   }
-  HTTPClient http;
+  // One client for the life of the firmware: with setReuse the TCP
+  // connection to the server survives between requests (keep-alive), which
+  // removes a connect handshake (~20-30 ms on this WiFi) from every preview.
+  static HTTPClient http;
+  static bool reuse_set = false;
+  if (!reuse_set) {
+    http.setReuse(true);
+    reuse_set = true;
+  }
   http.setConnectTimeout(3000);
   http.setTimeout(timeout_for(path));
   if (!http.begin(base_url + path)) {

@@ -10,7 +10,7 @@ point of their view is being carried across.
 from lstk_eye.arm.targets import GazeTargetSource
 from lstk_eye.modes.base import Mode, ModeContext, ModeSpec
 from lstk_eye.pipeline.factories import create_gaze_matcher
-from lstk_eye.protocol import DisplayScene, TargetEl, TextEl
+from lstk_eye.protocol import DisplayScene, TextEl, TriEl
 
 _HINT = "say stop / 2click"
 
@@ -26,11 +26,11 @@ class HeadAimMode(Mode):
         self._r = self._R_MAX
         self._last_key = ""
 
-    # Reticle: a fixed tiny cross at the gaze point plus corner brackets that
-    # breathe with the machine's state - wide while slewing, contracting as
-    # the vision residual closes, tight when locked. The firmware tweens
-    # bracket size between scenes, so the motion reads as continuous.
-    _R_MIN, _R_MAX = 5, 16
+    # Reticle (Predator, 1987): three laser ticks on a triangle around the
+    # gaze point that breathe with the machine's state - wide while slewing,
+    # contracting as the vision residual closes, tight on lock. The firmware
+    # tweens the radius between scenes, so the motion reads as continuous.
+    _R_MIN, _R_MAX = 4, 18
 
     def _scene(self, line: str) -> DisplayScene:
         comp = self.ctx.composer
@@ -54,8 +54,7 @@ class HeadAimMode(Mode):
             label = line.upper()
         els = [
             TextEl(x=comp.x0, y=comp.y0, text=label),
-            TargetEl(x=cx, y=cy, r=self._r),
-            TextEl(x=cx - 2, y=cy - 3, text="+"),
+            TriEl(x=cx, y=cy, r=self._r),
         ]
         if st is not None and phase in ("acquiring", "locked"):
             els.append(TextEl(x=comp.x0, y=comp.status_y, text=f"err {st.residual_deg:.1f} deg"))

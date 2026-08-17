@@ -21,6 +21,7 @@ from lstk_eye.protocol import (
     DisplayScene,
     TargetEl,
     TextEl,
+    TriEl,
 )
 
 _ARROW_HEAD_LEN = 5
@@ -82,6 +83,19 @@ def _draw_target(draw: ImageDraw.ImageDraw, el: TargetEl) -> None:
         draw.line([(cx, cy), (cx, cy + ay * arm)], fill=255)
 
 
+def _draw_tri(draw: ImageDraw.ImageDraw, el: TriEl) -> None:
+    """Three inward ticks at the vertices of an upward triangle + center dot
+    (mirrors the firmware's draw_tri)."""
+    for deg in (-90.0, 150.0, 30.0):
+        a = math.radians(deg)
+        vx, vy = el.x + round(math.cos(a) * el.r), el.y + round(math.sin(a) * el.r)
+        draw.rectangle([vx - 1, vy - 1, vx + 1, vy + 1], fill=255)
+        ln = max(2, min(6, el.r // 3))
+        ix, iy = el.x + round(math.cos(a) * (el.r - ln)), el.y + round(math.sin(a) * (el.r - ln))
+        draw.line([(vx, vy), (ix, iy)], fill=255)
+    draw.point((el.x, el.y), fill=255)
+
+
 def _draw_chevron(draw: ImageDraw.ImageDraw, el: ChevronEl) -> None:
     dx, dy = _EDGE_DIR[el.edge]
     px, py = -dy, dx  # perpendicular, along the edge
@@ -129,6 +143,8 @@ def render_scene(scene: DisplayScene, scale: int = 4) -> Image.Image:
             _draw_chevron(draw, el)
         elif isinstance(el, TargetEl):
             _draw_target(draw, el)
+        elif isinstance(el, TriEl):
+            _draw_tri(draw, el)
     if scale != 1:
         img = img.resize((DISPLAY_W * scale, DISPLAY_H * scale), Image.Resampling.NEAREST)
     return img

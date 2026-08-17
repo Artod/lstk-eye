@@ -70,6 +70,17 @@ class ChevronEl(BaseModel):
     y: int = -1
 
 
+class TriEl(BaseModel):
+    """Predator-style reticle: three ticks at the vertices of a triangle of
+    circumradius ``r`` around ``x, y`` plus a center dot. Wide while
+    slewing, tight when locked; the firmware tweens ``r`` between scenes."""
+
+    t: Literal["tri"] = "tri"
+    x: int
+    y: int
+    r: int = 12
+
+
 class TargetEl(BaseModel):
     """Object highlight: four corner brackets framing a square of half-size
     ``r`` around ``x, y`` - a game-style target marker."""
@@ -80,7 +91,7 @@ class TargetEl(BaseModel):
     r: int = 12
 
 
-DisplayElement = Annotated[TextEl | ArrowEl | ChevronEl | TargetEl, Field(discriminator="t")]
+DisplayElement = Annotated[TextEl | ArrowEl | ChevronEl | TargetEl | TriEl, Field(discriminator="t")]
 
 
 class DisplayScene(BaseModel):

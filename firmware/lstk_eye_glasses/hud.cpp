@@ -109,6 +109,27 @@ void draw_target(int x, int y, int r) {
   display.drawFastVLine(x1, y1 - arm + 1, arm, SSD1306_WHITE);
 }
 
+// Predator-style reticle: three short ticks at the vertices of an upward
+// triangle of circumradius r around (x, y), pointing inward, plus a center
+// dot. Wide while slewing, tight when locked (r tweens between scenes).
+void draw_tri(int x, int y, int r) {
+  // Vertices at 90, 210, 330 degrees (top, lower-left, lower-right).
+  const float ang[3] = {-90.0f, 150.0f, 30.0f};
+  for (int i = 0; i < 3; ++i) {
+    const float a = ang[i] * DEG_TO_RAD;
+    const int vx = x + lroundf(cosf(a) * r);
+    const int vy = y + lroundf(sinf(a) * r);
+    // A bold 3x3 "laser dot" at the vertex plus a short tick toward the
+    // center - reads as three converging points, tight cluster on lock.
+    display.fillRect(vx - 1, vy - 1, 3, 3, SSD1306_WHITE);
+    const int len = max(2, min(6, r / 3));
+    const int ix = x + lroundf(cosf(a) * (r - len));
+    const int iy = y + lroundf(sinf(a) * (r - len));
+    display.drawLine(vx, vy, ix, iy, SSD1306_WHITE);
+  }
+  display.drawPixel(x, y, SSD1306_WHITE);
+}
+
 // Last drawn marker (target or arrow) for inter-scene tweening.
 struct MarkerState {
   bool has = false;
@@ -144,6 +165,13 @@ void render_els(JsonArray els, const MarkerState* ov) {
       } else {
         draw_target(el["x"] | 64, el["y"] | 32, el["r"] | 12);
       }
+    } else if (strcmp(t, "tri") == 0) {
+      if (ov != nullptr && !marker_done) {
+        draw_tri(ov->x, ov->y, ov->r);
+        marker_done = true;
+      } else {
+        draw_tri(el["x"] | 64, el["y"] | 32, el["r"] | 12);
+      }
     }
   }
   display.display();
@@ -153,9 +181,9 @@ MarkerState extract_marker(JsonArray els) {
   MarkerState m;
   for (JsonObject el : els) {
     const char* t = el["t"] | "";
-    if (strcmp(t, "target") == 0) {
+    if (strcmp(t, "target") == 0 || strcmp(t, "tri") == 0) {
       m.has = true;
-      m.type = 't';
+      m.type = t[1] == 'a' ? 't' : 'r';
       m.x = el["x"] | 64;
       m.y = el["y"] | 32;
       m.r = el["r"] | 12;
