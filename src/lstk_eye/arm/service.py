@@ -38,6 +38,11 @@ class ArmStatus:
     tilt: float
     fps: float
     error: str = ""
+    # Head-aim reticle state: "slewing" (head/arm moving), "acquiring"
+    # (waiting for the post-turn registration), "locked" (anchored and the
+    # residual is small), "searching" (no anchor), "" (n/a).
+    phase: str = ""
+    residual_deg: float = 0.0
 
 
 class ArmService:
@@ -57,6 +62,7 @@ class ArmService:
         self._follow_thread: threading.Thread | None = None
         self._follow_lock = threading.Lock()
         self._park_due: float | None = None
+        self._residual_deg = 0.0
         self._source: TargetSource | None = None
         self._last_target: Target | None = None
         self._last_target_ts = 0.0
@@ -249,7 +255,26 @@ class ArmService:
                 detail=src.status() if src else "",
                 tracking=self._last_target is not None,
                 pan=self._aim.pan, tilt=self._aim.tilt, fps=self._fps, error=self._error,
+                phase=self._phase(), residual_deg=self._residual_deg,
             )
+
+    def _phase(self) -> str:
+        src = self._source
+        if src is None or not getattr(src, "uses_head_gyro", False):
+            return ""
+        now = time.monotonic()
+        moving = (
+            abs(self._traj_pan.pos - self._aim.pan) > 1.0
+            or abs(self._traj_tilt.pos - self._aim.tilt) > 1.0
+        )
+        if not self._head_still or now - self._head_moved_at < 0.15 or moving:
+            return "slewing"
+        anchor_ts = getattr(src, "anchor_eye_ts", 0.0)
+        if anchor_ts <= self._head_moved_at:
+            return "acquiring" if getattr(src, "eye_frames", 0) else "searching"
+        if self._last_target is None:
+            return "searching"
+        return "locked" if self._residual_deg < 1.2 else "acquiring"
 
     def overlay_jpeg(self) -> bytes | None:
         with self._lock:
@@ -392,6 +417,7 @@ class ArmService:
                 k = self._cfg.vision_blend if self._head_still else self._cfg.vision_blend_moving
                 cap = self._cfg.vision_blend_cap_deg
             lim_p, lim_t = self._aim.cfg.pan_limits, self._aim.cfg.tilt_limits
+            self._residual_deg = max(abs(g_pan - self._aim.pan), abs(g_tilt - self._aim.tilt))
             dp = max(-cap, min(cap, k * (g_pan - self._aim.pan)))
             dt_ = max(-cap, min(cap, k * (g_tilt - self._aim.tilt)))
             self._aim.pan = min(max(self._aim.pan + dp, lim_p[0]), lim_p[1])

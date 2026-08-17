@@ -23,15 +23,44 @@ class HeadAimMode(Mode):
         super().__init__(ctx)
         self._source: GazeTargetSource | None = None
         self._last_line = ""
+        self._r = self._R_MAX
+        self._last_key = ""
+
+    # Reticle: a fixed tiny cross at the gaze point plus corner brackets that
+    # breathe with the machine's state - wide while slewing, contracting as
+    # the vision residual closes, tight when locked. The firmware tweens
+    # bracket size between scenes, so the motion reads as continuous.
+    _R_MIN, _R_MAX = 5, 16
 
     def _scene(self, line: str) -> DisplayScene:
         comp = self.ctx.composer
         cx, cy = comp.center
+        st = self.ctx.arm.status() if self.ctx.arm is not None else None
+        phase = st.phase if st is not None else ""
+        if phase == "slewing":
+            self._r = self._R_MAX
+            label = "SLEWING"
+        elif phase == "acquiring":
+            self._r = max(self._R_MIN, self._r - 3)
+            label = "ACQUIRING"
+        elif phase == "locked":
+            self._r = max(self._R_MIN, self._r - 5)
+            label = "TARGET LOCKED"
+        elif phase == "searching":
+            self._r = self._R_MAX
+            label = "SEARCHING"
+        else:
+            self._r = self._R_MAX
+            label = line.upper()
         els = [
-            TextEl(x=comp.x0, y=comp.y0, text=f"AIM: {line}"),
-            TargetEl(x=cx, y=cy, r=5),
-            TextEl(x=comp.x0, y=comp.status_y, text=_HINT),
+            TextEl(x=comp.x0, y=comp.y0, text=label),
+            TargetEl(x=cx, y=cy, r=self._r),
+            TextEl(x=cx - 2, y=cy - 3, text="+"),
         ]
+        if st is not None and phase in ("acquiring", "locked"):
+            els.append(TextEl(x=comp.x0, y=comp.status_y, text=f"err {st.residual_deg:.1f} deg"))
+        else:
+            els.append(TextEl(x=comp.x0, y=comp.status_y, text=_HINT))
         return DisplayScene(seq=self.ctx.next_seq(), els=els)
 
     def start(self) -> DisplayScene:
@@ -50,10 +79,15 @@ class HeadAimMode(Mode):
             return None
         self._source.set_eye_frame(self.ctx.decode(jpeg, gray=True))
         line = self._source.status()
-        if line == self._last_line:
-            return None
         self._last_line = line
-        return self._scene(line)
+        scene = self._scene(line)
+        # Redraw only when something visible changed (label or bracket size):
+        # previews arrive several times a second, the OLED needs no churn.
+        key = "|".join(e.text for e in scene.els if isinstance(e, TextEl)) + f"|{self._r}"
+        if key == self._last_key:
+            return None
+        self._last_key = key
+        return scene
 
     def on_ask(self, question: str) -> DisplayScene | None:
         return self._scene(self._last_line)
