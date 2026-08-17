@@ -41,11 +41,16 @@ class ArmStatus:
 
 
 class ArmService:
-    def __init__(self, bus: ArmBus, camera: FrameSource, cfg: ArmConfig):
+    def __init__(self, bus: ArmBus, camera: FrameSource, cfg: ArmConfig, gyro=None):
         self._bus = bus
         self._camera = camera
         self._cfg = cfg
         self._lock = threading.Lock()
+        # Optional head-gyro fast channel (see arm/imu.py): a source may opt
+        # in (``uses_head_gyro``) to have head rotation feed-forward into the
+        # goal every tick, ahead of the next vision registration.
+        self._gyro = gyro
+        self._gyro_deg = 0.0  # feed-forward applied since the last registration
         self._source: TargetSource | None = None
         self._last_target: Target | None = None
         self._last_target_ts = 0.0
@@ -210,6 +215,10 @@ class ArmService:
     def source(self) -> TargetSource | None:
         return self._source
 
+    @property
+    def gyro(self):
+        return self._gyro
+
     def status(self) -> ArmStatus:
         with self._lock:
             src = self._source
@@ -235,6 +244,8 @@ class ArmService:
 
     def stop(self) -> None:
         self._stop.set()
+        if self._gyro is not None:
+            self._gyro.stop()
         if self._thread is not None:
             self._thread.join(timeout=2.0)
         self._rec_stop()
@@ -324,6 +335,25 @@ class ArmService:
                     self._set_profile(fine=settled and diff <= self._cfg.fine_deg)
         elif target is not None:
             pass  # holding the last decision until the camera refreshes
+        if (
+            source is not None
+            and self._gyro is not None
+            and getattr(source, "uses_head_gyro", False)
+            and self._stance_len == 0.0
+        ):
+            dyaw, dpitch = self._gyro.pop_delta()
+            if abs(dyaw) > 0.02 or abs(dpitch) > 0.02:
+                # Feed-forward: the head turned by this much since the last
+                # tick; move the goal now. Vision re-anchors absolutely on the
+                # next registration, so integration error never accumulates.
+                g = self._cfg.imu_gain
+                lim_p, lim_t = self._aim.cfg.pan_limits, self._aim.cfg.tilt_limits
+                self._aim.pan = min(max(self._aim.pan + g * dyaw, lim_p[0]), lim_p[1])
+                self._aim.tilt = min(max(self._aim.tilt + g * dpitch, lim_t[0]), lim_t[1])
+                self._set_profile(fine=False)
+                self._locked = False
+                self._lock_streak = 0
+                self._gyro_deg += abs(dyaw) + abs(dpitch)
         elif (
             source is not None
             and self._last_target is not None
@@ -537,6 +567,7 @@ class ArmService:
                         },
                         "cmd": bool(self._t_cmd),
                         "locked": self._locked,
+                        "gyro_hz": round(self._gyro.rate_hz, 0) if self._gyro is not None else None,
                         "reg_latency_ms": round(getattr(self._source, "last_reg_latency_ms", 0.0), 1) if self._source else 0.0,
                         "reg_ms": round(getattr(self._source, "last_reg_ms", 0.0), 1) if self._source else 0.0,
                     }

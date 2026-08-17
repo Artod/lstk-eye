@@ -233,6 +233,16 @@ class ArmConfig(BaseModel):
     # distance the parallax term shrinks - tune with a far target.
     gaze_offset_x: float = 0.0
     gaze_offset_y: float = 0.0
+    # Head gyro fast channel (MPU6050 on the glasses, UDP datagrams). Which
+    # sensor axis is head yaw/pitch depends on how the module is mounted;
+    # "z" / "-z" / "y" ... Sign convention: positive = the direction that
+    # must move the arm's pan/tilt positive. Found once with `arm imu`.
+    imu_enabled: bool = True
+    imu_port: int = 8322
+    imu_yaw_axis: str = "z"
+    imu_pitch_axis: str = "y"
+    # Head degrees -> arm degrees. ~1.0 for far targets (arm near the head).
+    imu_gain: float = 1.0
     servo_acceleration: int = 254  # Feetech ACC register (x100 steps/s^2)
     servo_p: int = 16
     servo_d: int = 32

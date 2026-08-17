@@ -9,6 +9,7 @@
 namespace {
 
 String base_url;
+String server_host;
 uint32_t last_begin_ms = 0;
 // Consecutive transport failures (connect refused / timeouts). The server
 // address is resolved once at boot; if the server was down at that moment
@@ -74,6 +75,7 @@ NetResult request(const String& path, const char* content_type,
     if (fail_streak >= 3 && millis() - last_resolve_ms > 5000) {
       last_resolve_ms = millis();
       const String host = resolve_host();
+      server_host = host;
       base_url = String("http://") + host + ":" + SERVER_PORT;
       Serial.printf("[net] re-resolved server -> %s\n", host.c_str());
     }
@@ -102,6 +104,7 @@ bool net_connect(void (*status_cb)(const char*)) {
     delay(100);
   }
   const String host = resolve_host();
+  server_host = host;
   base_url = String("http://") + host + ":" + SERVER_PORT;
   if (status_cb != nullptr) {
     status_cb(("server " + host).c_str());
@@ -113,12 +116,17 @@ bool net_connected() {
   return WiFi.status() == WL_CONNECTED;
 }
 
+String net_server_host() {
+  return server_host;
+}
+
 bool net_ensure() {
   if (WiFi.status() == WL_CONNECTED) {
     if (base_url.length() == 0) {
       // First moment of connectivity (e.g. the blocking setup() attempt timed
       // out and the link came up later): resolve the server host now.
       const String host = resolve_host();
+      server_host = host;
       base_url = String("http://") + host + ":" + SERVER_PORT;
     }
     return true;

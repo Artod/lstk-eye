@@ -23,6 +23,7 @@
 #include "cam.h"
 #include "device_config.h"
 #include "hud.h"
+#include "imu.h"
 #include "mic.h"
 #include "net.h"
 #include "pins.h"
@@ -242,6 +243,7 @@ void setup() {
     return;
   }
   hardware_ok = true;
+  imu_begin();  // optional MPU6050 on the shared I2C bus
 
   q_jobs = xQueueCreate(4, sizeof(NetJob));
   q_results = xQueueCreate(4, sizeof(NetResultMsg));
@@ -271,6 +273,8 @@ void loop() {
       hud_boot_align("WiFi", "connected");
     }
   }
+
+  imu_poll(net_server_host());  // 100 Hz gyro datagrams while online
 
   const ButtonEvent ev = buttons_poll();
   switch (state) {

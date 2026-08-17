@@ -137,7 +137,19 @@ def create_arm_service(cfg: AppConfig):
         camera = Cv2Camera(
             cfg.arm.camera_index, cfg.arm.camera_width, cfg.arm.camera_height, cfg.arm.camera_fps
         )
-        return ArmService(bus, camera, cfg.arm)
+        gyro = None
+        if cfg.arm.imu_enabled:
+            from lstk_eye.arm.imu import HeadGyro
+
+            gyro = HeadGyro(cfg.arm.imu_port, cfg.arm.imu_yaw_axis, cfg.arm.imu_pitch_axis)
+            try:
+                gyro.start()
+            except OSError as e:  # port busy: run without the fast channel
+                import logging
+
+                logging.getLogger(__name__).warning("head gyro disabled: %s", e)
+                gyro = None
+        return ArmService(bus, camera, cfg.arm, gyro=gyro)
     raise ConfigError(f"unknown arm backend: {backend}")
 
 

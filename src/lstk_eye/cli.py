@@ -426,3 +426,38 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+@arm_app.command("imu")
+def arm_imu(
+    seconds: float = typer.Option(8.0, help="How long to listen"),
+    config: Path | None = typer.Option(None, "--config", "-c"),
+):
+    """Listen to the glasses' gyro datagrams and print per-axis rotation
+    totals - turn your head LEFT-RIGHT, then nod UP-DOWN, and the axes with
+    the largest swings are yaw and pitch (sign included)."""
+    import time as _time
+
+    from lstk_eye.arm.imu import HeadGyro
+
+    cfg = load_config(config)
+    g = HeadGyro(cfg.arm.imu_port, "x", "y", bias_warmup_s=1.0)
+    g.start()
+    typer.echo(f"listening udp/{cfg.arm.imu_port} for {seconds:.0f}s ... hold still 1 s, then move")
+    tot = [0.0, 0.0, 0.0]
+    peak = [0.0, 0.0, 0.0]
+    last_seq = None
+    t_end = _time.monotonic() + seconds
+    while _time.monotonic() < t_end:
+        _time.sleep(0.05)
+        gx, gy, gz = g.last_gyro
+        b = g.bias
+        for i, v in enumerate((gx - b[0], gy - b[1], gz - b[2])):
+            tot[i] += v * 0.05
+            peak[i] = max(peak[i], abs(v))
+        if g.samples and g.samples != last_seq:
+            last_seq = g.samples
+    g.stop()
+    typer.echo(f"samples {g.samples} rate ~{g.rate_hz:.0f} Hz bias {tuple(round(v, 2) for v in g.bias)}")
+    for name, i in (("x", 0), ("y", 1), ("z", 2)):
+        typer.echo(f"  axis {name}: net {tot[i]:+7.1f} deg  peak {peak[i]:6.1f} deg/s")

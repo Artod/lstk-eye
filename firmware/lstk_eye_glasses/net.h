@@ -27,6 +27,9 @@ bool net_ensure();
 
 bool net_connected();
 
+// Resolved server host (IP string) or "" before resolution.
+String net_server_host();
+
 NetResult net_get(const String& path);
 NetResult net_post_jpeg(const String& path, const uint8_t* buf, size_t len);
 NetResult net_post_wav(const String& path, const uint8_t* buf, size_t len);

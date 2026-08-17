@@ -141,6 +141,7 @@ class GazeTargetSource(TargetSource):
     """
 
     name = "gaze"
+    uses_head_gyro = True  # head rotation is feed-forward for this source
 
     def __init__(
         self,
