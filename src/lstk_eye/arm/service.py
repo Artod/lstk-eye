@@ -63,6 +63,9 @@ class ArmService:
         self._follow_lock = threading.Lock()
         self._park_due: float | None = None
         self._residual_deg = 0.0
+        self._sag_pan = 0.0
+        self._sag_tilt = 0.0
+        self._trims_left = 0
 
         self._source: TargetSource | None = None
         self._last_target: Target | None = None
@@ -422,21 +425,33 @@ class ArmService:
                 # now (measured pose + angular error) - one clean move.
                 self._last_anchor_ts = anchor_ts
                 k, cap = 1.0, self._cfg.vision_snap_cap_deg
+                g_pan += self._sag_pan
+                g_tilt += self._sag_tilt
+                self._trims_left = 3
                 self._residual_deg = max(abs(g_pan - self._aim.pan), abs(g_tilt - self._aim.tilt))
                 dp = max(-cap, min(cap, k * (g_pan - self._aim.pan)))
                 dt_ = max(-cap, min(cap, k * (g_tilt - self._aim.tilt)))
             else:
-                # Trims: integrate the IMAGE error directly. Comparing against
-                # the measured pose stalls at the servo's steady-state error
-                # (it holds 1-2 deg short of its goal under the gun's load):
-                # the loop must move the goal until the target is centered.
-                k = self._cfg.vision_blend if self._head_still else self._cfg.vision_blend_moving
-                cap = self._cfg.vision_blend_cap_deg
+                if anchor_ts != self._last_anchor_ts:
+                    self._last_anchor_ts = anchor_ts
+                    self._trims_left = 3
+                # Trims: NOT an integrator (a drifting track would be chased
+                # forever). Each trim re-derives the goal from the measured
+                # pose + image error + the servo's sag (its steady-state
+                # offset under load, estimated while at rest), so it is
+                # bounded and lands in one or two shots. At most a few per
+                # anchor.
                 ex = (target.x - 0.5) * self._cfg.hfov_deg * self._cfg.pan_sign
                 ey = (target.y - 0.5) * self._cfg.vfov_deg * self._cfg.tilt_sign
                 self._residual_deg = max(abs(ex), abs(ey))
-                dp = max(-cap, min(cap, k * ex)) if abs(ex) > self._cfg.deadband_deg * 0.5 else 0.0
-                dt_ = max(-cap, min(cap, k * ey)) if abs(ey) > self._cfg.deadband_deg * 0.5 else 0.0
+                dp = dt_ = 0.0
+                if self._trims_left > 0 and self._at_rest() and self._residual_deg > self._cfg.deadband_deg:
+                    # Relative to the current command (the image error IS the
+                    # remaining correction once the servo has settled) - and
+                    # strictly counted, so a drifting track cannot drag the arm.
+                    self._trims_left -= 1
+                    dp = max(-6.0, min(6.0, ex))
+                    dt_ = max(-6.0, min(6.0, ey))
             self._aim.pan = min(max(self._aim.pan + dp, lim_p[0]), lim_p[1])
             self._aim.tilt = min(max(self._aim.tilt + dt_, lim_t[0]), lim_t[1])
             self._set_profile(fine=False)
@@ -662,6 +677,34 @@ class ArmService:
         m = (pos[self._cfg.pan_joint], pos[self._cfg.tilt_joint])
         self._prev_measured, self._measured = self._measured, m
         self._pose_hist.append((now, m[0], m[1]))
+        # Servo sag: at rest with the setpoint at the goal, the difference
+        # between what we command and where the joint sits is the servo's
+        # steady-state offset under load - slow, pose dependent, learned
+        # here and fed forward into every aim command.
+        if (
+            self._prev_measured is not None
+            and abs(m[0] - self._prev_measured[0]) < 0.3
+            and abs(m[1] - self._prev_measured[1]) < 0.3
+            and abs(self._traj_pan.pos - self._aim.pan) < 0.2
+            and abs(self._traj_tilt.pos - self._aim.tilt) < 0.2
+        ):
+            sp = max(-4.0, min(4.0, self._aim.pan - m[0]))
+            st = max(-4.0, min(4.0, self._aim.tilt - m[1]))
+            self._sag_pan = 0.8 * self._sag_pan + 0.2 * sp
+            self._sag_tilt = 0.8 * self._sag_tilt + 0.2 * st
+
+    def _at_rest(self) -> bool:
+        """Genuinely at rest: joints not moving and the setpoint stream has
+        reached the goal - the only moment an image error is a clean
+        measurement of the remaining correction."""
+        if self._measured is None or self._prev_measured is None:
+            return False
+        return (
+            abs(self._measured[0] - self._prev_measured[0]) < 0.5
+            and abs(self._measured[1] - self._prev_measured[1]) < 0.5
+            and abs(self._traj_pan.pos - self._aim.pan) < 0.3
+            and abs(self._traj_tilt.pos - self._aim.tilt) < 0.3
+        )
 
     def _settled(self) -> bool:
         if self._measured is None or self._prev_measured is None or self._cfg.settle_deg_per_tick <= 0:
