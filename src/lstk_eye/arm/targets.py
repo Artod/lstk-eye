@@ -127,17 +127,6 @@ class PersonTargetSource(TargetSource):
         return "1 person" if self.count == 1 else f"{self.count} people"
 
 
-def _wmedian(vals: list[float], weights: list[float]) -> float:
-    order = sorted(range(len(vals)), key=lambda i: vals[i])
-    total = sum(weights)
-    acc = 0.0
-    for i in order:
-        acc += weights[i]
-        if acc >= total / 2:
-            return vals[i]
-    return vals[order[-1]]
-
-
 class GazeTargetSource(TargetSource):
     """Aim where the wearer looks: the glasses' latest frame is matched into
     the arm frame and the calibrated display center is carried across.
@@ -189,13 +178,6 @@ class GazeTargetSource(TargetSource):
         # lets the owner ignore anchors that predate the last head turn.
         self.anchor_eye_ts = 0.0
         self._eye_ts_by_version: dict[int, float] = {}
-        # Set by the owner: monotonic time of the last head turn. Votes for
-        # the anchor are collected per turn.
-        self.head_moved_at = 0.0
-        self._votes: list[tuple[float, float, float]] = []
-        self._votes_turn_ts = -1.0
-        self._best_rejected = None
-        self._patience_s = 1.5
         self._eye_features_async = eye_features_async and async_registration
         self._eye_pending: np.ndarray | None = None  # raw eye frame awaiting features
         # Set by the owner (arm service): False while the arm is moving -
@@ -353,58 +335,14 @@ class GazeTargetSource(TargetSource):
         return sharp >= self.reg_sharp_ratio * self._arm_sharp_ref
 
     def _apply_registration(self, fid: int, ver: int, m, w: int, h: int) -> None:
-        if m is None:
-            with self._lock:
-                if self._registered_version == ver:
-                    self._registered_version = ver - 1
-            return
-        if m.local_support < self._min_local:
-            # Matched only on surroundings (wall parallax): not a vote - but
-            # remember the best such registration. A smooth target (white
-            # paper on a white cover) may never yield local support; after a
-            # patience window it is better to anchor on the surroundings
-            # than to leave the arm on the gyro alone.
-            eye_ts = self._eye_ts_by_version.get(ver, self._eye_ts)
-            if eye_ts > self.head_moved_at and (
-                self._best_rejected is None or m.local_support >= self._best_rejected[1].local_support
-            ):
-                self._best_rejected = (eye_ts, m, fid, ver)
-            now = time.monotonic()
-            no_anchor_yet = self._votes_turn_ts != self.head_moved_at or not self._votes
-            if not (no_anchor_yet and now - self.head_moved_at > self._patience_s):
+        if m is None or m.local_support < self._min_local:
+            # Failed / unsupported: let a fresh eye frame retry (mark this
+            # version as not registered again).
+            if m is None or m.local_support < self._min_local:
                 with self._lock:
                     if self._registered_version == ver:
                         self._registered_version = ver - 1
-                return
-            # Patience expired with nothing better: promote the best rejected.
-            eye_ts, m, fid, ver = self._best_rejected
-            self._best_rejected = None
-        # Robust anchor: every registration since the last head turn votes,
-        # weighted by how well the gaze point itself was matched (local
-        # support). The anchor is the weighted median of the votes: the
-        # first registration gives an anchor at once (no waiting for a
-        # "perfect" one), wall-only registrations cannot drag it, and no
-        # partial blending - a head turn clears the votes and starts over.
-        eye_ts = self._eye_ts_by_version.get(ver, self._eye_ts)
-        if eye_ts <= self.head_moved_at:
-            # Computed from a frame taken before/during the turn: not a
-            # vote for the new gaze.
-            with self._lock:
-                if self._registered_version == ver:
-                    self._registered_version = ver - 1
             return
-        if self._votes_turn_ts != self.head_moved_at:
-            self._votes = []
-            self._votes_turn_ts = self.head_moved_at
-            self._best_rejected = None
-        weight = 1.0 + float(m.local_support) ** 2
-        self._votes.append((m.x, m.y, weight))
-        self._votes = self._votes[-12:]
-        m = m.__class__(
-            x=_wmedian([v[0] for v in self._votes], [v[2] for v in self._votes]),
-            y=_wmedian([v[1] for v in self._votes], [v[2] for v in self._votes]),
-            inliers=m.inliers, local_support=m.local_support,
-        )
         if self._jump_votes > 1 and self._tracker.alive and self._tracker.point is not None:
             # Optional (SIFT-era) guard: a big jump needs agreeing
             # registrations in a row. Off by default with LightGlue - it

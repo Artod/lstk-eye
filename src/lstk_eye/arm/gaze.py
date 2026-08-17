@@ -141,15 +141,16 @@ def carry_point(
     eh, ew = eye_shape
     p = np.float32([[gaze_xy[0] * ew, gaze_xy[1] * eh]])
     hp = cv2.perspectiveTransform(p.reshape(1, 1, 2), H).reshape(2)
+    # Local parallax correction: residuals of nearby inliers, Gaussian
+    # weighted by their distance to the gaze point in the eye image.
     d2 = ((src_in - p) ** 2).sum(axis=1)
     sigma_px = local_sigma * ew
     wts = np.exp(-d2 / (2 * sigma_px**2))
     support = int((wts > 0.3).sum())
     if wts.sum() > 1e-6:
-        # Local parallax correction: residuals of nearby inliers, Gaussian
-        # weighted by their distance to the gaze point in the eye image.
         pred = cv2.perspectiveTransform(src_in.reshape(-1, 1, 2), H).reshape(-1, 2)
-        hp = hp + ((dst_in - pred) * wts[:, None]).sum(axis=0) / wts.sum()
+        resid = ((dst_in - pred) * wts[:, None]).sum(axis=0) / wts.sum()
+        hp = hp + resid
     ah, aw = arm_shape
     return GazeMatch(x=float(hp[0] / aw), y=float(hp[1] / ah), inliers=n_inl, local_support=support)
 
