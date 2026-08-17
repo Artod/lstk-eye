@@ -157,7 +157,11 @@ class ArmConfig(BaseModel):
     # joint). Homing offsets are already in the servos' EEPROM; ranges give
     # the degree zero (mid-range) and the hard travel limits.
     calibration_path: str = ""
-    camera_index: int = 1  # OpenCV index of the arm camera (0 is usually the built-in)
+    camera_index: int = 1
+    # Preferred: pick the camera by (part of) its name; indices reshuffle
+    # whenever USB is re-plugged (the arm camera once became the laptop's
+    # FaceTime camera mid-session). Empty = use camera_index as is.
+    camera_name: str = ""  # OpenCV index of the arm camera (0 is usually the built-in)
     camera_width: int = 640
     camera_height: int = 480
     camera_fps: int = 30

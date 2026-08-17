@@ -47,7 +47,9 @@ class MockCamera(FrameSource):
 
 
 class Cv2Camera(FrameSource):
-    def __init__(self, index: int, width: int = 640, height: int = 480, fps: int = 30):
+    def __init__(
+        self, index: int, width: int = 640, height: int = 480, fps: int = 30, name: str = ""
+    ):
         import cv2
 
         self._cap = cv2.VideoCapture(index)
@@ -95,3 +97,41 @@ class Cv2Camera(FrameSource):
         self._stop.set()
         self._thread.join(timeout=1.0)
         self._cap.release()
+
+
+def list_cameras() -> list[tuple[int, str]]:
+    """(index, name) of the video devices in the order OpenCV/AVFoundation
+    enumerates them (macOS). Empty when ffmpeg is unavailable."""
+    import re
+    import subprocess
+
+    try:
+        out = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""],
+            capture_output=True, text=True, timeout=10,
+        ).stderr
+    except (OSError, subprocess.SubprocessError):
+        return []
+    cams: list[tuple[int, str]] = []
+    in_video = False
+    for line in out.splitlines():
+        if "AVFoundation video devices" in line:
+            in_video = True
+            continue
+        if "AVFoundation audio devices" in line:
+            break
+        if in_video:
+            m = re.search(r"\[(\d+)\]\s+(.+)$", line)
+            if m:
+                cams.append((int(m.group(1)), m.group(2).strip()))
+    return cams
+
+
+def resolve_camera_index(name: str) -> int | None:
+    """Index of the camera whose name contains ``name`` (case-insensitive).
+    Device order changes when USB is re-plugged; the name does not."""
+    needle = name.lower()
+    for idx, cam_name in list_cameras():
+        if needle in cam_name.lower():
+            return idx
+    return None

@@ -135,7 +135,8 @@ def create_arm_service(cfg: AppConfig):
         bus = FeetechArm(cfg.arm.port, cfg.arm.calibration_path, cfg.arm.baudrate)
         bus.configure(cfg.arm.servo_acceleration, cfg.arm.servo_p, cfg.arm.servo_d)
         camera = Cv2Camera(
-            cfg.arm.camera_index, cfg.arm.camera_width, cfg.arm.camera_height, cfg.arm.camera_fps
+            cfg.arm.camera_index, cfg.arm.camera_width, cfg.arm.camera_height, cfg.arm.camera_fps,
+            name=cfg.arm.camera_name,
         )
         gyro = None
         if cfg.arm.imu_enabled:
