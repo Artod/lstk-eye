@@ -59,6 +59,7 @@ class HeadGyro:
         self._lock = threading.Lock()
         self._bias = [0.0, 0.0, 0.0]
         self._bias_n = 0
+        self._warm_buf: list[list[float]] = []
         self._acc_yaw = 0.0
         self._acc_pitch = 0.0
         self._last_t_ms: int | None = None
@@ -123,16 +124,25 @@ class HeadGyro:
                 dt = max(0.0, min((s.t_ms - self._last_t_ms) / 1000.0, 0.1))
             self._last_t_ms = s.t_ms
             g = list(s.gyro)
-            # Bias: learn from still samples; hard warm-up first, then a slow
-            # follow so temperature drift is tracked without eating real motion.
-            mag = max(abs(v) for v in g)
-            warm = now - self._t0 < self._warmup
-            if warm or mag < self._still:
-                a = 1.0 / (self._bias_n + 1) if self._bias_n < 200 else 0.005
-                for i in range(3):
-                    self._bias[i] += a * (g[i] - self._bias[i])
+            # Bias: robust warm-up (median of the first samples - immune to a
+            # head that moves while the server starts), then a slow follow on
+            # still samples so temperature drift is tracked without eating
+            # real motion.
+            warm = self._bias_n < 100
+            if warm:
+                self._warm_buf.append(g)
                 self._bias_n += 1
-            if warm or dt == 0.0:
+                if self._bias_n == 100:
+                    for i in range(3):
+                        vals = sorted(v[i] for v in self._warm_buf)
+                        self._bias[i] = vals[len(vals) // 2]
+                    self._warm_buf.clear()
+                return
+            mag = max(abs(g[i] - self._bias[i]) for i in range(3))
+            if mag < self._still:
+                for i in range(3):
+                    self._bias[i] += 0.005 * (g[i] - self._bias[i])
+            if dt == 0.0:
                 return
             corr = [g[i] - self._bias[i] for i in range(3)]
             (yi, ys), (pi, ps) = self._yaw, self._pitch

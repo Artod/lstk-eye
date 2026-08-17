@@ -137,6 +137,12 @@ class ArmService:
                 self._rec_start(source.name)
             else:
                 self._rec_stop()
+        if self._gyro is not None:
+            # Whatever the head did while no mode was listening is not a
+            # command: start the fast channel from zero.
+            self._gyro.pop_delta()
+            self._head_moved_at = 0.0
+            self._last_anchor_ts = 0.0
         log.info("arm target source -> %s", source.name if source else "none")
 
     def _rec_start(self, name: str) -> None:
@@ -413,6 +419,8 @@ class ArmService:
             self._head_still = rate < self._cfg.head_turn_dps
             if not self._head_still:
                 self._head_moved_at = now
+            dyaw = max(-15.0, min(15.0, dyaw))
+            dpitch = max(-15.0, min(15.0, dpitch))
             if abs(dyaw) > 0.02 or abs(dpitch) > 0.02:
                 # Feed-forward: the head turned by this much since the last
                 # tick; move the goal now. Vision re-anchors absolutely on the
