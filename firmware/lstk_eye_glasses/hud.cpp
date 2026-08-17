@@ -139,11 +139,14 @@ void draw_tri(int x, int y, int r) {
       }
     }
   }
-  // Inner dots on a smaller triangle (same orientation), 2x2 each.
-  const float rd = r > kTriDotsR ? max(3.0f, r * 0.42f) : max(2.0f, (float)r);
-  for (int i = 0; i < 3; ++i) {
-    const float a = ang[i] * DEG_TO_RAD;
-    display.drawPixel(lroundf(x + cosf(a) * rd), lroundf(y + sinf(a) * rd), SSD1306_WHITE);
+  // The three dots appear only once the sides are gone (lock): the
+  // triangle contracts empty, then leaves the three points.
+  if (r <= kTriDotsR) {
+    const float rd = max(2.0f, (float)r);
+    for (int i = 0; i < 3; ++i) {
+      const float a = ang[i] * DEG_TO_RAD;
+      display.drawPixel(lroundf(x + cosf(a) * rd), lroundf(y + sinf(a) * rd), SSD1306_WHITE);
+    }
   }
   display.drawPixel(x, y, SSD1306_WHITE);
 }
@@ -161,13 +164,13 @@ GyroBar gyrobar;
 String last_scene_json;  // for local re-renders
 
 void draw_gyrobar() {
-  const int top = gyrobar.y0 + 10, bot = gyrobar.y1 - 10;
+  const int top = gyrobar.y0 + 10, bot = gyrobar.y1 - 12;
   const int lx = gyrobar.x0 + 1;
   display.drawFastVLine(lx, top, bot - top + 1, SSD1306_WHITE);
-  for (int yy = top; yy <= bot; yy += 6) display.drawFastHLine(lx, yy, 3, SSD1306_WHITE);
-  const int by = gyrobar.y1 - 10, bx0 = gyrobar.x0 + 8, bx1 = gyrobar.x1 - 8;
+  for (int yy = top; yy <= bot; yy += 6) display.drawPixel(lx + 1, yy, SSD1306_WHITE);
+  const int by = gyrobar.y1 - 12, bx0 = gyrobar.x0 + 8, bx1 = gyrobar.x1 - 8;
   display.drawFastHLine(bx0, by, bx1 - bx0 + 1, SSD1306_WHITE);
-  for (int xx = bx0; xx <= bx1; xx += 8) display.drawFastVLine(xx, by - 2, 3, SSD1306_WHITE);
+  for (int xx = bx0; xx <= bx1; xx += 8) display.drawPixel(xx, by - 1, SSD1306_WHITE);
   // Ticks: pitch up = tick up; yaw right = tick right.
   float fy = 0.5f + imu_pitch_deg() / (2 * gyrobar.span_pitch);
   float fx = 0.5f + imu_yaw_deg() / (2 * gyrobar.span_yaw);
@@ -175,8 +178,8 @@ void draw_gyrobar() {
   fx = fx < 0 ? 0 : (fx > 1 ? 1 : fx);
   const int ty = bot - lroundf(fy * (bot - top));
   const int tx = bx0 + lroundf(fx * (bx1 - bx0));
-  display.fillRect(gyrobar.x0, ty - 1, 7, 3, SSD1306_WHITE);
-  display.fillRect(tx - 1, by - 3, 3, 7, SSD1306_WHITE);
+  display.fillRect(gyrobar.x0, ty - 1, 5, 2, SSD1306_WHITE);
+  display.fillRect(tx - 1, by - 2, 2, 5, SSD1306_WHITE);
 }
 
 // Last drawn marker (target or arrow) for inter-scene tweening.

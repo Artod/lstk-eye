@@ -98,28 +98,28 @@ def _draw_tri(draw: ImageDraw.ImageDraw, el: TriEl) -> None:
             p0 = (ax + (bx - ax) * 0.18, ay + (by - ay) * 0.18)
             p1 = (ax + (bx - ax) * 0.82, ay + (by - ay) * 0.82)
             draw.line([p0, p1], fill=255, width=2 if el.r >= 14 else 1)
-    rd = max(3.0, el.r * 0.42) if el.r > 7 else max(2.0, float(el.r))
-    for deg in (-90.0, 150.0, 30.0):
-        a = math.radians(deg)
-        dx, dy = round(el.x + math.cos(a) * rd), round(el.y + math.sin(a) * rd)
-        draw.point((dx, dy), fill=255)
+    if el.r <= 7:
+        rd = max(2.0, float(el.r))
+        for deg in (-90.0, 150.0, 30.0):
+            a = math.radians(deg)
+            draw.point((round(el.x + math.cos(a) * rd), round(el.y + math.sin(a) * rd)), fill=255)
     draw.point((el.x, el.y), fill=255)
 
 
 def _draw_gyrobar(draw: ImageDraw.ImageDraw, el: GyroBarEl) -> None:
     """Static rendition (no gyro offline): scales with centered ticks."""
-    top, bot = el.y0 + 10, el.y1 - 10
+    top, bot = el.y0 + 10, el.y1 - 12
     lx = el.x0 + 1
     draw.line([(lx, top), (lx, bot)], fill=255)
     for yy in range(top, bot + 1, 6):
-        draw.line([(lx, yy), (lx + 2, yy)], fill=255)
-    by, bx0, bx1 = el.y1 - 10, el.x0 + 8, el.x1 - 8
+        draw.point((lx + 1, yy), fill=255)
+    by, bx0, bx1 = el.y1 - 12, el.x0 + 8, el.x1 - 8
     draw.line([(bx0, by), (bx1, by)], fill=255)
     for xx in range(bx0, bx1 + 1, 8):
-        draw.line([(xx, by - 2), (xx, by)], fill=255)
+        draw.point((xx, by - 1), fill=255)
     ty, tx = (top + bot) // 2, (bx0 + bx1) // 2
-    draw.rectangle([el.x0, ty - 1, el.x0 + 6, ty + 1], fill=255)
-    draw.rectangle([tx - 1, by - 3, tx + 1, by + 3], fill=255)
+    draw.rectangle([el.x0, ty - 1, el.x0 + 4, ty], fill=255)
+    draw.rectangle([tx - 1, by - 2, tx, by + 2], fill=255)
 
 
 def _draw_line(draw: ImageDraw.ImageDraw, el: LineEl) -> None:
