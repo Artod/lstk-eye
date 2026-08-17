@@ -164,22 +164,15 @@ GyroBar gyrobar;
 String last_scene_json;  // for local re-renders
 
 void draw_gyrobar() {
+  // Left elevation scale only; bold 2 px tick at the head's pitch.
   const int top = gyrobar.y0 + 10, bot = gyrobar.y1 - 12;
   const int lx = gyrobar.x0 + 1;
   display.drawFastVLine(lx, top, bot - top + 1, SSD1306_WHITE);
   for (int yy = top; yy <= bot; yy += 6) display.drawPixel(lx + 1, yy, SSD1306_WHITE);
-  const int by = gyrobar.y1 - 12, bx0 = gyrobar.x0 + 8, bx1 = gyrobar.x1 - 8;
-  display.drawFastHLine(bx0, by, bx1 - bx0 + 1, SSD1306_WHITE);
-  for (int xx = bx0; xx <= bx1; xx += 8) display.drawPixel(xx, by - 1, SSD1306_WHITE);
-  // Ticks: pitch up = tick up; yaw right = tick right.
   float fy = 0.5f + imu_pitch_deg() / (2 * gyrobar.span_pitch);
-  float fx = 0.5f + imu_yaw_deg() / (2 * gyrobar.span_yaw);
   fy = fy < 0 ? 0 : (fy > 1 ? 1 : fy);
-  fx = fx < 0 ? 0 : (fx > 1 ? 1 : fx);
   const int ty = bot - lroundf(fy * (bot - top));
-  const int tx = bx0 + lroundf(fx * (bx1 - bx0));
   display.fillRect(gyrobar.x0, ty - 1, 5, 2, SSD1306_WHITE);
-  display.fillRect(tx - 1, by - 2, 2, 5, SSD1306_WHITE);
 }
 
 // Last drawn marker (target or arrow) for inter-scene tweening.

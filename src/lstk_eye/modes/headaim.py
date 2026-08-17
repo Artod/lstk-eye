@@ -30,7 +30,7 @@ class HeadAimMode(Mode):
     # gaze point that breathe with the machine's state - wide while slewing,
     # contracting as the vision residual closes, tight on lock. The firmware
     # tweens the radius between scenes, so the motion reads as continuous.
-    _R_MIN, _R_MAX = 4, 18
+    _R_MIN, _R_MAX = 4, 20
 
     def _scene(self, line: str) -> DisplayScene:
         comp = self.ctx.composer
@@ -59,14 +59,19 @@ class HeadAimMode(Mode):
         # device itself (real-time head motion); delta bottom-left.
         els: list = [
             TextEl(x=(x0 + x1) // 2 - 3 * len(word), y=y0, text=word),
-            TriEl(x=cx, y=cy + 2, r=self._r),
+            TriEl(x=cx, y=cy + 3, r=self._r),
             GyroBarEl(
                 x0=x0, y0=y0, x1=x1, y1=y1,
                 yaw=arm_cfg.imu_yaw_axis, pitch=arm_cfg.imu_pitch_axis,
             ),
         ]
+        # Always present (no flicker): the residual while converging, "--"
+        # while slewing/searching.
         if st is not None and phase in ("acquiring", "locked"):
-            els.append(TextEl(x=x0 + 8, y=comp.status_y, text=f"delta {st.residual_deg:.1f}"))
+            delta = f"delta {st.residual_deg:.1f}"
+        else:
+            delta = "delta --"
+        els.append(TextEl(x=x0 + 8, y=comp.status_y, text=delta))
         return DisplayScene(seq=self.ctx.next_seq(), els=els)
 
     def start(self) -> DisplayScene:

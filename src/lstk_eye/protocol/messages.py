@@ -93,8 +93,8 @@ class GyroBarEl(BaseModel):
     y1: int = 63
     yaw: str = "-z"
     pitch: str = "-y"
-    span_yaw: float = 40.0
-    span_pitch: float = 25.0
+    span_yaw: float = 20.0
+    span_pitch: float = 15.0
 
 
 class TriEl(BaseModel):

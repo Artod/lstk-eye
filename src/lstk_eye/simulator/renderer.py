@@ -107,19 +107,14 @@ def _draw_tri(draw: ImageDraw.ImageDraw, el: TriEl) -> None:
 
 
 def _draw_gyrobar(draw: ImageDraw.ImageDraw, el: GyroBarEl) -> None:
-    """Static rendition (no gyro offline): scales with centered ticks."""
+    """Static rendition (no gyro offline): left scale with a centered tick."""
     top, bot = el.y0 + 10, el.y1 - 12
     lx = el.x0 + 1
     draw.line([(lx, top), (lx, bot)], fill=255)
     for yy in range(top, bot + 1, 6):
         draw.point((lx + 1, yy), fill=255)
-    by, bx0, bx1 = el.y1 - 12, el.x0 + 8, el.x1 - 8
-    draw.line([(bx0, by), (bx1, by)], fill=255)
-    for xx in range(bx0, bx1 + 1, 8):
-        draw.point((xx, by - 1), fill=255)
-    ty, tx = (top + bot) // 2, (bx0 + bx1) // 2
+    ty = (top + bot) // 2
     draw.rectangle([el.x0, ty - 1, el.x0 + 4, ty], fill=255)
-    draw.rectangle([tx - 1, by - 2, tx, by + 2], fill=255)
 
 
 def _draw_line(draw: ImageDraw.ImageDraw, el: LineEl) -> None:
