@@ -245,6 +245,14 @@ class ArmConfig(BaseModel):
     # distance the parallax term shrinks - tune with a far target.
     gaze_offset_x: float = 0.0
     gaze_offset_y: float = 0.0
+    # The wearer's line of sight is a RAY; the glasses camera sits ~3 cm off
+    # the eye, so where that ray appears in the camera image depends on
+    # target distance: p(d) = p_inf + k / d. Two calibrations at different
+    # distances pin the line ([[d_m, x, y], [d_m, x, y]]); gaze_distance_m
+    # picks the point for the scene at hand (2-3 m in a room, 0.6 at a
+    # desk). Empty = use [calibration] center as is.
+    gaze_points: list[list[float]] = Field(default_factory=list)
+    gaze_distance_m: float = 2.5
     # Head gyro fast channel (MPU6050 on the glasses, UDP datagrams). Which
     # sensor axis is head yaw/pitch depends on how the module is mounted;
     # "z" / "-z" / "y" ... Sign convention: positive = the direction that

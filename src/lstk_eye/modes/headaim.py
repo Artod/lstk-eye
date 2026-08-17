@@ -15,6 +15,28 @@ from lstk_eye.protocol import DisplayScene, GyroBarEl, TextEl, TriEl
 _HINT = "say stop / 2click"
 
 
+def gaze_point_for_distance(
+    points: list[list[float]], distance_m: float, fallback: tuple[float, float]
+) -> tuple[float, float]:
+    """Where the line of sight appears in the glasses camera for a target at
+    ``distance_m``. With two calibrations (d, x, y) the image point moves
+    linearly in 1/d (camera-eye parallax): p(d) = p_inf + k/d. One point:
+    that point. None: the [calibration] center."""
+    pts = [p for p in points if len(p) == 3 and p[0] > 0]
+    if not pts:
+        return fallback
+    if len(pts) == 1:
+        return (pts[0][1], pts[0][2])
+    (d1, x1, y1), (d2, x2, y2) = pts[0], pts[1]
+    inv1, inv2 = 1.0 / d1, 1.0 / d2
+    if abs(inv1 - inv2) < 1e-6:
+        return (x1, y1)
+    kx = (x1 - x2) / (inv1 - inv2)
+    ky = (y1 - y2) / (inv1 - inv2)
+    inv = 1.0 / max(distance_m, 0.1)
+    return (x2 + kx * (inv - inv2), y2 + ky * (inv - inv2))
+
+
 class HeadAimMode(Mode):
     name = "headaim"
     preview = "vga"  # registration wants pixels; LK covers the lower rate
@@ -79,7 +101,10 @@ class HeadAimMode(Mode):
             return self.scene("no arm", "arm disabled in config")
         cal = self.ctx.cfg.calibration
         arm_cfg = self.ctx.cfg.arm
-        gaze = (cal.center_x + arm_cfg.gaze_offset_x, cal.center_y + arm_cfg.gaze_offset_y)
+        gx, gy = gaze_point_for_distance(
+            arm_cfg.gaze_points, arm_cfg.gaze_distance_m, (cal.center_x, cal.center_y)
+        )
+        gaze = (gx + arm_cfg.gaze_offset_x, gy + arm_cfg.gaze_offset_y)
         self._source = GazeTargetSource(create_gaze_matcher(self.ctx.cfg), gaze)
         self.ctx.arm.set_source(self._source)
         self._last_line = "waiting eye"

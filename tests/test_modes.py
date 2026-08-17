@@ -387,3 +387,18 @@ def test_arm_frame_endpoint(cfg):
 def test_arm_frame_endpoint_when_disabled(armless_cfg):
     app = create_app(armless_cfg)
     assert TestClient(app).get("/api/v1/arm/frame.jpg").status_code == 404
+
+
+def test_gaze_point_follows_inverse_distance():
+    from lstk_eye.modes.headaim import gaze_point_for_distance
+
+    near, far = [0.6, 0.363, 0.456], [2.5, 0.404, 0.489]
+    assert gaze_point_for_distance([], 2.5, (0.5, 0.5)) == (0.5, 0.5)
+    assert gaze_point_for_distance([near], 2.5, (0.5, 0.5)) == (0.363, 0.456)
+    x, y = gaze_point_for_distance([near, far], 2.5, (0.5, 0.5))
+    assert (x, y) == pytest.approx((0.404, 0.489))
+    x, y = gaze_point_for_distance([near, far], 0.6, (0.5, 0.5))
+    assert (x, y) == pytest.approx((0.363, 0.456))
+    xi, yi = gaze_point_for_distance([near, far], 1e6, (0.5, 0.5))
+    assert xi > 0.404 and yi > 0.489, "at infinity the point moves further along the line"
+    assert xi == pytest.approx(0.417, abs=0.002)
