@@ -138,6 +138,8 @@ class GazeTargetSource(TargetSource):
         gaze_xy: tuple[float, float],
         stale_s: float = 1.5,
         tracker: PointTracker | None = None,
+        min_local_support: int = 4,
+        jump_frac: float = 0.2,
     ):
         self._matcher = matcher
         self._gaze = gaze_xy
@@ -154,6 +156,15 @@ class GazeTargetSource(TargetSource):
         self._registered_version = -1
         self.mode = "idle"  # idle | registered | tracking - for status/telemetry
         self.last_ms = 0.0
+        # Registration quality gates: the gaze point must be supported by
+        # inliers around it (else the homography extrapolates), and a
+        # registration far from the live track needs a second vote.
+        self._min_local = min_local_support
+        self._jump = jump_frac
+        self._pending: tuple[float, float] | None = None
+        # Set by the owner (arm service): False while the arm is moving -
+        # a blurred, mid-swing frame is not worth registering against.
+        self.arm_settled = True
 
     def set_eye_frame(self, gray: np.ndarray) -> None:
         with self._lock:
@@ -182,10 +193,30 @@ class GazeTargetSource(TargetSource):
                 self.mode = "idle"
                 return None
             need_register = self._eye_version != self._registered_version or not self._tracker.alive
+            if need_register and not self.arm_settled and self._tracker.alive:
+                need_register = False  # keep tracking; register once the swing ends
             gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY) if frame_bgr.ndim == 3 else frame_bgr
             h, w = gray.shape[:2]
             if need_register:
                 m = self._matcher.locate(frame_bgr, self._gaze)
+                self._debug_dump(gray, m)
+                if m is not None and m.local_support < self._min_local:
+                    m = None  # unsupported extrapolation - not a registration
+                if m is not None and self._tracker.alive and self._tracker.point is not None:
+                    tx, ty = self._tracker.point
+                    far = abs(m.x - tx / w) > self._jump or abs(m.y - ty / h) > self._jump
+                    if far:
+                        # A big jump needs two agreeing registrations in a
+                        # row; a single one is more often a bad homography
+                        # than the wearer actually looking elsewhere.
+                        if self._pending is None or abs(self._pending[0] - m.x) > 0.1 or abs(self._pending[1] - m.y) > 0.1:
+                            self._pending = (m.x, m.y)
+                            self._registered_version = self._eye_version
+                            m = None
+                        else:
+                            self._pending = None
+                    else:
+                        self._pending = None
                 if m is None:
                     # Registration failed on this frame: keep tracking the
                     # previous anchor if we still have one.
@@ -214,3 +245,38 @@ class GazeTargetSource(TargetSource):
         if self.eye_frames == 0:
             return "waiting eye"
         return "locked" if self.last_inliers else "searching"
+
+    # Diagnostics: every registration attempt (eye frame, arm frame, result)
+    # goes to runs/gaze while the source is alive - registration quality is
+    # only debuggable with the two pictures side by side.
+    _dump_dir: str | None = "runs/gaze"
+    _dumped = 0
+    _DUMP_MAX = 300
+
+    def _debug_dump(self, arm_gray: np.ndarray, m) -> None:
+        if self._dump_dir is None or self._dumped >= self._DUMP_MAX:
+            return
+        eye = self._matcher.eye_gray
+        if eye is None:
+            return
+        try:
+            from pathlib import Path
+
+            d = Path(self._dump_dir)
+            d.mkdir(parents=True, exist_ok=True)
+            self._dumped += 1
+            stamp = time.strftime("%H%M%S")
+            h = arm_gray.shape[0]
+            eye_r = cv2.resize(eye, (int(eye.shape[1] * h / eye.shape[0]), h))
+            canvas = np.hstack([cv2.cvtColor(eye_r, cv2.COLOR_GRAY2BGR), cv2.cvtColor(arm_gray, cv2.COLOR_GRAY2BGR)])
+            gx, gy = int(self._gaze[0] * eye_r.shape[1]), int(self._gaze[1] * h)
+            cv2.drawMarker(canvas, (gx, gy), (0, 255, 255), cv2.MARKER_CROSS, 20, 2)
+            if m is not None:
+                px, py = int(eye_r.shape[1] + m.x * arm_gray.shape[1]), int(m.y * h)
+                cv2.drawMarker(canvas, (px, py), (0, 0, 255), cv2.MARKER_CROSS, 20, 2)
+                cv2.putText(canvas, f"inliers {m.inliers} local {m.local_support}", (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+            else:
+                cv2.putText(canvas, "NO MATCH", (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
+            cv2.imwrite(str(d / f"reg_{stamp}_{self._dumped:03d}.jpg"), canvas)
+        except Exception:
+            pass

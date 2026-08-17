@@ -32,14 +32,18 @@ class GazeMatch:
 class GazeMatcher:
     def __init__(
         self,
-        n_features: int = 800,
-        ratio: float = 0.75,
-        min_inliers: int = 12,
+        n_features: int = 2000,
+        ratio: float = 0.8,
+        min_inliers: int = 10,
         local_sigma: float = 0.12,
         work_width: int = 480,
     ):
-        self._sift = cv2.SIFT_create(nfeatures=n_features)
+        self._sift = cv2.SIFT_create(nfeatures=n_features, contrastThreshold=0.03)
         self._matcher = cv2.BFMatcher(cv2.NORM_L2)
+        # Local contrast normalization: the ESP32 previews are dark and
+        # flat next to the arm camera; equalizing both before SIFT roughly
+        # doubles the usable matches on indoor scenes.
+        self._clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8))
         self._ratio = ratio
         self._min_inliers = min_inliers
         self._sigma = local_sigma
@@ -47,10 +51,18 @@ class GazeMatcher:
         self._eye: tuple[np.ndarray, list, np.ndarray] | None = None  # gray, kps, desc
         self._eye_shape: tuple[int, int] = (0, 0)
 
+    def _features(self, gray: np.ndarray):
+        kps, desc = self._sift.detectAndCompute(self._clahe.apply(gray), None)
+        if desc is not None:
+            # RootSIFT: Hellinger kernel via L1-normalize + sqrt - a well-known
+            # free accuracy gain for SIFT matching.
+            desc = np.sqrt(desc / (desc.sum(axis=1, keepdims=True) + 1e-7)).astype(np.float32)
+        return kps, desc
+
     def set_eye_frame(self, gray: np.ndarray) -> bool:
         """Cache features of the wearer's latest frame. Returns False if the
         frame is too flat to work with."""
-        kps, desc = self._sift.detectAndCompute(gray, None)
+        kps, desc = self._features(gray)
         if desc is None or len(kps) < self._min_inliers:
             # A blurred/dark preview must not erase a working frame; the
             # caller's staleness timer decides when the old one expires.
@@ -63,6 +75,10 @@ class GazeMatcher:
     def has_eye_frame(self) -> bool:
         return self._eye is not None
 
+    @property
+    def eye_gray(self) -> np.ndarray | None:
+        return self._eye[0] if self._eye is not None else None
+
     def locate(self, arm_bgr: np.ndarray, gaze_xy: tuple[float, float]) -> GazeMatch | None:
         """Map the normalized gaze point of the eye frame into the arm frame."""
         if self._eye is None:
@@ -73,7 +89,7 @@ class GazeMatcher:
         if w > self._work_width:
             scale = self._work_width / w
             gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-        kps, desc = self._sift.detectAndCompute(gray, None)
+        kps, desc = self._features(gray)
         if desc is None or len(kps) < self._min_inliers:
             return None
         _, eye_kps, eye_desc = self._eye

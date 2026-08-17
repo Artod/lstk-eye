@@ -298,6 +298,8 @@ class ArmService:
         t_io0 = time.perf_counter()
         if source is not None:
             self._sample_pose(now)
+            if hasattr(source, "arm_settled"):
+                source.arm_settled = self._settled()
 
         self._t_cmd = 0.0
         if target is not None and fresh:
