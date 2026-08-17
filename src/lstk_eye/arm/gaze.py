@@ -145,21 +145,7 @@ def carry_point(
     sigma_px = local_sigma * ew
     wts = np.exp(-d2 / (2 * sigma_px**2))
     support = int((wts > 0.3).sum())
-    # Depth-aware mapping. The global homography follows the dominant plane
-    # (a wall); a nearer object on the gaze ray sits elsewhere in the arm
-    # view (the two cameras are 30-40 cm apart). If the object itself has
-    # matches - inliers close to the gaze point - fit a LOCAL model on them
-    # and map through that; the wall's homography is only the fallback.
-    near = d2 < (0.10 * ew) ** 2
-    if near.sum() >= 6:
-        M, ok = cv2.estimateAffinePartial2D(src_in[near], dst_in[near], method=cv2.RANSAC, ransacReprojThreshold=4.0)
-        if M is not None and ok is not None and int(ok.sum()) >= 5:
-            hp = (M @ np.float32([p[0, 0], p[0, 1], 1.0]).reshape(3, 1)).reshape(2)
-            support = max(support, int(ok.sum()))
-        elif wts.sum() > 1e-6:
-            pred = cv2.perspectiveTransform(src_in.reshape(-1, 1, 2), H).reshape(-1, 2)
-            hp = hp + ((dst_in - pred) * wts[:, None]).sum(axis=0) / wts.sum()
-    elif wts.sum() > 1e-6:
+    if wts.sum() > 1e-6:
         # Local parallax correction: residuals of nearby inliers, Gaussian
         # weighted by their distance to the gaze point in the eye image.
         pred = cv2.perspectiveTransform(src_in.reshape(-1, 1, 2), H).reshape(-1, 2)
