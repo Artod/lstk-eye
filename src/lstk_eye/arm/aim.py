@@ -53,6 +53,16 @@ class AimController:
         )
         return self.pan, self.tilt
 
+    def preview_from(
+        self, measured_pan: float, measured_tilt: float, target_x: float, target_y: float
+    ) -> tuple[float, float]:
+        """The goals aim_from would set, without committing them."""
+        err_x_deg = (target_x - 0.5) * self.cfg.hfov_deg
+        err_y_deg = (target_y - 0.5) * self.cfg.vfov_deg
+        pan = self._advance(measured_pan, err_x_deg, self.cfg.pan_sign, self.cfg.pan_limits, self.pan)
+        tilt = self._advance(measured_tilt, err_y_deg, self.cfg.tilt_sign, self.cfg.tilt_limits, self.tilt)
+        return pan, tilt
+
     def step(self, target_x: float, target_y: float) -> tuple[float, float]:
         """aim_from the last commanded pose (no position feedback available)."""
         return self.aim_from(self.pan, self.tilt, target_x, target_y)

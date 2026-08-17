@@ -240,8 +240,16 @@ class ArmConfig(BaseModel):
     # velocity/acceleration limits (deg/s, deg/s^2) shape every move into a
     # smooth ramp - fast from afar, gentle on arrival, never a reversal on
     # detector jitter.
-    traj_v_max: float = 400.0
-    traj_a_max: float = 4000.0
+    # "Heavy weapon" profile: fast but with bounded acceleration, so a
+    # 30 deg slew is one clean motion (~0.3 s), no jerk at the ends.
+    traj_v_max: float = 320.0
+    traj_a_max: float = 1800.0
+    # Goal hysteresis: a fresh measurement re-targets the arm only when the
+    # implied goal differs from the current one by more than this (degrees)
+    # - a genuinely new gaze/target, not measurement noise. While the arm
+    # is swinging, frame<->pose pairing is noisier, so the bar is higher.
+    retarget_deg: float = 1.5
+    retarget_moving_deg: float = 5.0
     # Lead compensation: aim where the target will be after this long
     # (camera + servo latency), from its estimated angular velocity. Off by
     # default: in closed-loop simulation the estimate added wobble without

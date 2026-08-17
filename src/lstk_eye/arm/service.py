@@ -306,12 +306,18 @@ class ArmService:
             self._last_target_ts = now
             self._pursued = False
             m_pan, m_tilt = self._pose_at(ts - self._cfg.camera_latency_s)
-            if self._settled() and not self._in_lock_zone(target, m_pan, m_tilt):
+            if not self._in_lock_zone(target, m_pan, m_tilt):
                 tx, ty = self._with_lead(m_pan, m_tilt, target.x, target.y, ts)
-                # Desired aim; the trajectory generator below carries the
-                # servo there.
-                self._aim.aim_from(m_pan, m_tilt, tx, ty)
-                self._t_cmd = 1.0
+                # Absolute goal implied by this measurement. Commit it only
+                # when it differs from the current goal by more than the
+                # noise floor: one clean slew per real target change, no
+                # re-steering on every frame's pairing jitter mid-swing.
+                g_pan, g_tilt = self._aim.preview_from(m_pan, m_tilt, tx, ty)
+                diff = max(abs(g_pan - self._aim.pan), abs(g_tilt - self._aim.tilt))
+                bar = self._cfg.retarget_deg if self._settled() else self._cfg.retarget_moving_deg
+                if diff > bar:
+                    self._aim.aim_from(m_pan, m_tilt, tx, ty)
+                    self._t_cmd = 1.0
         elif target is not None:
             pass  # holding the last decision until the camera refreshes
         elif (
