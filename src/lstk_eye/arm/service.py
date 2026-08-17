@@ -414,18 +414,27 @@ class ArmService:
             m_pan, m_tilt = self._pose_at(ts - self._cfg.camera_latency_s)
             g_pan, g_tilt = self._aim.preview_from(m_pan, m_tilt, target.x, target.y)
             anchor_ts = getattr(source, "anchor_eye_ts", 0.0)
+            lim_p, lim_t = self._aim.cfg.pan_limits, self._aim.cfg.tilt_limits
             if anchor_ts != self._last_anchor_ts:
                 # First measurement on a fresh anchor: take the whole residual
-                # now - one clean move, not an exponential creep.
+                # now (measured pose + angular error) - one clean move.
                 self._last_anchor_ts = anchor_ts
                 k, cap = 1.0, self._cfg.vision_snap_cap_deg
+                self._residual_deg = max(abs(g_pan - self._aim.pan), abs(g_tilt - self._aim.tilt))
+                dp = max(-cap, min(cap, k * (g_pan - self._aim.pan)))
+                dt_ = max(-cap, min(cap, k * (g_tilt - self._aim.tilt)))
             else:
+                # Trims: integrate the IMAGE error directly. Comparing against
+                # the measured pose stalls at the servo's steady-state error
+                # (it holds 1-2 deg short of its goal under the gun's load):
+                # the loop must move the goal until the target is centered.
                 k = self._cfg.vision_blend if self._head_still else self._cfg.vision_blend_moving
                 cap = self._cfg.vision_blend_cap_deg
-            lim_p, lim_t = self._aim.cfg.pan_limits, self._aim.cfg.tilt_limits
-            self._residual_deg = max(abs(g_pan - self._aim.pan), abs(g_tilt - self._aim.tilt))
-            dp = max(-cap, min(cap, k * (g_pan - self._aim.pan)))
-            dt_ = max(-cap, min(cap, k * (g_tilt - self._aim.tilt)))
+                ex = (target.x - 0.5) * self._cfg.hfov_deg * self._cfg.pan_sign
+                ey = (target.y - 0.5) * self._cfg.vfov_deg * self._cfg.tilt_sign
+                self._residual_deg = max(abs(ex), abs(ey))
+                dp = max(-cap, min(cap, k * ex)) if abs(ex) > self._cfg.deadband_deg * 0.5 else 0.0
+                dt_ = max(-cap, min(cap, k * ey)) if abs(ey) > self._cfg.deadband_deg * 0.5 else 0.0
             self._aim.pan = min(max(self._aim.pan + dp, lim_p[0]), lim_p[1])
             self._aim.tilt = min(max(self._aim.tilt + dt_, lim_t[0]), lim_t[1])
             self._set_profile(fine=False)

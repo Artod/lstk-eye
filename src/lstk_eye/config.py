@@ -272,7 +272,7 @@ class ArmConfig(BaseModel):
     # (action-chunk style finish, ~0.2 s). Later frames on the same anchor
     # only trim (blend fraction, capped) - measurement noise, not motion.
     vision_snap_cap_deg: float = 25.0
-    vision_blend: float = 0.4
+    vision_blend: float = 0.3
     vision_blend_moving: float = 0.12
     vision_blend_cap_deg: float = 2.0
     # Head rotation rate (deg/s) that counts as "turning to a new target":
