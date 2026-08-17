@@ -22,6 +22,19 @@ WiFiUDP udp;
 uint32_t last_ms = 0;
 uint32_t seq = 0;
 
+// On-device orientation for HUD bars.
+int yaw_idx = 2, pitch_idx = 1;
+float yaw_sign = -1.0f, pitch_sign = -1.0f;
+float bias[3] = {0, 0, 0};
+int bias_n = 0;
+float head_yaw = 0.0f, head_pitch = 0.0f;
+
+int axis_index(const char* a, float* sign) {
+  *sign = (a[0] == '-') ? -1.0f : 1.0f;
+  const char c = (a[0] == '-' || a[0] == '+') ? a[1] : a[0];
+  return c == 'x' ? 0 : (c == 'y' ? 1 : 2);
+}
+
 bool write_reg(uint8_t reg, uint8_t val) {
   Wire.beginTransmission(kAddr);
   Wire.write(reg);
@@ -91,6 +104,29 @@ void imu_poll(const String& server_ip) {
   }
   const float ax = raw[0] / 16384.0f, ay = raw[1] / 16384.0f, az = raw[2] / 16384.0f;
   const float gx = raw[4] / kGyroLsbPerDps, gy = raw[5] / kGyroLsbPerDps, gz = raw[6] / kGyroLsbPerDps;
+  // Local integration for the HUD bars (100 Hz). Bias: first 100 samples
+  // averaged, then a slow follow on still samples.
+  {
+    const float g[3] = {gx, gy, gz};
+    if (bias_n < 100) {
+      for (int i = 0; i < 3; ++i) bias[i] += (g[i] - bias[i]) / (bias_n + 1);
+      bias_n++;
+    } else {
+      float mag = 0;
+      for (int i = 0; i < 3; ++i) mag = max(mag, fabsf(g[i] - bias[i]));
+      if (mag < 1.5f) {
+        for (int i = 0; i < 3; ++i) bias[i] += 0.005f * (g[i] - bias[i]);
+      }
+      const float dt = kIntervalMs / 1000.0f;
+      head_yaw += yaw_sign * (g[yaw_idx] - bias[yaw_idx]) * dt;
+      head_pitch += pitch_sign * (g[pitch_idx] - bias[pitch_idx]) * dt;
+      // Gentle re-centering when still, so drift never parks the bars off.
+      if (mag < 1.5f) {
+        head_yaw *= 0.995f;
+        head_pitch *= 0.995f;
+      }
+    }
+  }
   // Text datagram: trivially parseable, ~60 bytes at 100 Hz = 6 KB/s.
   char buf[96];
   const int n = snprintf(buf, sizeof(buf), "G %lu %lu %.2f %.2f %.2f %.3f %.3f %.3f",
@@ -99,3 +135,16 @@ void imu_poll(const String& server_ip) {
   udp.write((const uint8_t*)buf, n);
   udp.endPacket();
 }
+
+void imu_config_axes(const char* yaw_axis, const char* pitch_axis) {
+  yaw_idx = axis_index(yaw_axis, &yaw_sign);
+  pitch_idx = axis_index(pitch_axis, &pitch_sign);
+}
+
+void imu_zero() {
+  head_yaw = 0.0f;
+  head_pitch = 0.0f;
+}
+
+float imu_yaw_deg() { return head_yaw; }
+float imu_pitch_deg() { return head_pitch; }

@@ -10,7 +10,7 @@ point of their view is being carried across.
 from lstk_eye.arm.targets import GazeTargetSource
 from lstk_eye.modes.base import Mode, ModeContext, ModeSpec
 from lstk_eye.pipeline.factories import create_gaze_matcher
-from lstk_eye.protocol import DisplayScene, LineEl, TextEl, TriEl
+from lstk_eye.protocol import DisplayScene, GyroBarEl, TextEl, TriEl
 
 _HINT = "say stop / 2click"
 
@@ -30,7 +30,7 @@ class HeadAimMode(Mode):
     # gaze point that breathe with the machine's state - wide while slewing,
     # contracting as the vision residual closes, tight on lock. The firmware
     # tweens the radius between scenes, so the motion reads as continuous.
-    _R_MIN, _R_MAX = 4, 15
+    _R_MIN, _R_MAX = 4, 18
 
     def _scene(self, line: str) -> DisplayScene:
         comp = self.ctx.composer
@@ -52,32 +52,21 @@ class HeadAimMode(Mode):
         else:
             self._r = self._R_MAX
             word = line.lower().split()[0] if line.strip() else "aim"
-        x0, x1, y0 = comp.x0, comp.x1, comp.y0
+        x0, x1, y0, y1 = comp.x0, comp.x1, comp.y0, comp.y1
+        arm_cfg = self.ctx.cfg.arm
+        # Word centered on top; the emblem a touch below the optical center
+        # so a wide triangle clears the word; live gyro bars drawn by the
+        # device itself (real-time head motion); delta bottom-left.
         els: list = [
-            TextEl(x=x0, y=y0, text=word),
-            TriEl(x=cx, y=cy, r=self._r),
+            TextEl(x=(x0 + x1) // 2 - 3 * len(word), y=y0, text=word),
+            TriEl(x=cx, y=cy + 2, r=self._r),
+            GyroBarEl(
+                x0=x0, y0=y0, x1=x1, y1=y1,
+                yaw=arm_cfg.imu_yaw_axis, pitch=arm_cfg.imu_pitch_axis,
+            ),
         ]
-        # HUD furniture: a left elevation scale and a bottom azimuth scale
-        # with the arm's current pointing as a moving tick (cinema clutter,
-        # but true data - joint angles inside their cones).
-        top, bot = y0 + 10, comp.status_y - 3
-        els.append(LineEl(x=x0 + 1, y=top, x1=x0 + 1, y1=bot))
-        for yy in range(top, bot + 1, 6):
-            els.append(LineEl(x=x0 + 1, y=yy, x1=x0 + 3, y1=yy))
-        els.append(LineEl(x=x0 + 8, y=bot + 2, x1=x1 - 8, y1=bot + 2))
-        for xx in range(x0 + 8, x1 - 7, 8):
-            els.append(LineEl(x=xx, y=bot + 2, x1=xx, y1=bot))
-        if st is not None and self.ctx.arm is not None:
-            cone = self.ctx.arm.cones  # (pan_lo, pan_hi, tilt_lo, tilt_hi)
-            fy = (st.tilt - cone[2]) / max(cone[3] - cone[2], 1e-6)
-            fx = (st.pan - cone[0]) / max(cone[1] - cone[0], 1e-6)
-            ty = int(bot - min(max(fy, 0.0), 1.0) * (bot - top))
-            tx = int(x0 + 8 + min(max(fx, 0.0), 1.0) * (x1 - 8 - (x0 + 8)))
-            els.append(LineEl(x=x0, y=ty, x1=x0 + 5, y1=ty))
-            els.append(LineEl(x=tx, y=bot - 1, x1=tx, y1=bot + 3))
         if st is not None and phase in ("acquiring", "locked"):
-            txt = f"delta {st.residual_deg:.1f}"
-            els.append(TextEl(x=x1 - 6 * len(txt), y=comp.status_y, text=txt))
+            els.append(TextEl(x=x0 + 8, y=comp.status_y, text=f"delta {st.residual_deg:.1f}"))
         return DisplayScene(seq=self.ctx.next_seq(), els=els)
 
     def start(self) -> DisplayScene:

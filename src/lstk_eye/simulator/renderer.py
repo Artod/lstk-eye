@@ -19,6 +19,7 @@ from lstk_eye.protocol import (
     ArrowEl,
     ChevronEl,
     DisplayScene,
+    GyroBarEl,
     LineEl,
     TargetEl,
     TextEl,
@@ -101,8 +102,24 @@ def _draw_tri(draw: ImageDraw.ImageDraw, el: TriEl) -> None:
     for deg in (-90.0, 150.0, 30.0):
         a = math.radians(deg)
         dx, dy = round(el.x + math.cos(a) * rd), round(el.y + math.sin(a) * rd)
-        draw.rectangle([dx - 1, dy - 1, dx, dy], fill=255)
+        draw.point((dx, dy), fill=255)
     draw.point((el.x, el.y), fill=255)
+
+
+def _draw_gyrobar(draw: ImageDraw.ImageDraw, el: GyroBarEl) -> None:
+    """Static rendition (no gyro offline): scales with centered ticks."""
+    top, bot = el.y0 + 10, el.y1 - 10
+    lx = el.x0 + 1
+    draw.line([(lx, top), (lx, bot)], fill=255)
+    for yy in range(top, bot + 1, 6):
+        draw.line([(lx, yy), (lx + 2, yy)], fill=255)
+    by, bx0, bx1 = el.y1 - 10, el.x0 + 8, el.x1 - 8
+    draw.line([(bx0, by), (bx1, by)], fill=255)
+    for xx in range(bx0, bx1 + 1, 8):
+        draw.line([(xx, by - 2), (xx, by)], fill=255)
+    ty, tx = (top + bot) // 2, (bx0 + bx1) // 2
+    draw.rectangle([el.x0, ty - 1, el.x0 + 6, ty + 1], fill=255)
+    draw.rectangle([tx - 1, by - 3, tx + 1, by + 3], fill=255)
 
 
 def _draw_line(draw: ImageDraw.ImageDraw, el: LineEl) -> None:
@@ -160,6 +177,8 @@ def render_scene(scene: DisplayScene, scale: int = 4) -> Image.Image:
             _draw_tri(draw, el)
         elif isinstance(el, LineEl):
             _draw_line(draw, el)
+        elif isinstance(el, GyroBarEl):
+            _draw_gyrobar(draw, el)
     if scale != 1:
         img = img.resize((DISPLAY_W * scale, DISPLAY_H * scale), Image.Resampling.NEAREST)
     return img

@@ -7,6 +7,7 @@
 
 #include "cam.h"
 #include "device_config.h"
+#include "imu.h"
 #include "pins.h"
 
 namespace {
@@ -142,10 +143,40 @@ void draw_tri(int x, int y, int r) {
   const float rd = r > kTriDotsR ? max(3.0f, r * 0.42f) : max(2.0f, (float)r);
   for (int i = 0; i < 3; ++i) {
     const float a = ang[i] * DEG_TO_RAD;
-    display.fillRect(lroundf(x + cosf(a) * rd) - 1, lroundf(y + sinf(a) * rd) - 1, 2, 2,
-                     SSD1306_WHITE);
+    display.drawPixel(lroundf(x + cosf(a) * rd), lroundf(y + sinf(a) * rd), SSD1306_WHITE);
   }
   display.drawPixel(x, y, SSD1306_WHITE);
+}
+
+// Live HUD bars driven by the on-device gyro: elevation scale on the left,
+// azimuth scale along the bottom, bold ticks at the head's yaw/pitch
+// relative to mode start. Enabled by a "gyrobar" scene element; the UI
+// loop re-renders the current scene at ~25 Hz while it is present.
+struct GyroBar {
+  bool on = false;
+  int x0 = 0, y0 = 0, x1 = 127, y1 = 63;  // visible area
+  float span_yaw = 40.0f, span_pitch = 25.0f;  // deg for full deflection
+};
+GyroBar gyrobar;
+String last_scene_json;  // for local re-renders
+
+void draw_gyrobar() {
+  const int top = gyrobar.y0 + 10, bot = gyrobar.y1 - 10;
+  const int lx = gyrobar.x0 + 1;
+  display.drawFastVLine(lx, top, bot - top + 1, SSD1306_WHITE);
+  for (int yy = top; yy <= bot; yy += 6) display.drawFastHLine(lx, yy, 3, SSD1306_WHITE);
+  const int by = gyrobar.y1 - 10, bx0 = gyrobar.x0 + 8, bx1 = gyrobar.x1 - 8;
+  display.drawFastHLine(bx0, by, bx1 - bx0 + 1, SSD1306_WHITE);
+  for (int xx = bx0; xx <= bx1; xx += 8) display.drawFastVLine(xx, by - 2, 3, SSD1306_WHITE);
+  // Ticks: pitch up = tick up; yaw right = tick right.
+  float fy = 0.5f + imu_pitch_deg() / (2 * gyrobar.span_pitch);
+  float fx = 0.5f + imu_yaw_deg() / (2 * gyrobar.span_yaw);
+  fy = fy < 0 ? 0 : (fy > 1 ? 1 : fy);
+  fx = fx < 0 ? 0 : (fx > 1 ? 1 : fx);
+  const int ty = bot - lroundf(fy * (bot - top));
+  const int tx = bx0 + lroundf(fx * (bx1 - bx0));
+  display.fillRect(gyrobar.x0, ty - 1, 7, 3, SSD1306_WHITE);
+  display.fillRect(tx - 1, by - 3, 3, 7, SSD1306_WHITE);
 }
 
 // Last drawn marker (target or arrow) for inter-scene tweening.
@@ -160,6 +191,7 @@ MarkerState last_marker;
 // drawn at the override position instead of its own (tween frame).
 void render_els(JsonArray els, const MarkerState* ov) {
   frame_start();
+  gyrobar.on = false;
   bool marker_done = false;
   for (JsonObject el : els) {
     const char* t = el["t"] | "";
@@ -183,6 +215,15 @@ void render_els(JsonArray els, const MarkerState* ov) {
       } else {
         draw_target(el["x"] | 64, el["y"] | 32, el["r"] | 12);
       }
+    } else if (strcmp(t, "gyrobar") == 0) {
+      gyrobar.on = true;
+      gyrobar.x0 = el["x0"] | 0;
+      gyrobar.y0 = el["y0"] | 0;
+      gyrobar.x1 = el["x1"] | 127;
+      gyrobar.y1 = el["y1"] | 63;
+      gyrobar.span_yaw = el["span_yaw"] | 40.0f;
+      gyrobar.span_pitch = el["span_pitch"] | 25.0f;
+      draw_gyrobar();
     } else if (strcmp(t, "line") == 0) {
       display.drawLine(el["x"] | 0, el["y"] | 0, el["x1"] | 0, el["y1"] | 0, SSD1306_WHITE);
     } else if (strcmp(t, "tri") == 0) {
@@ -384,10 +425,24 @@ bool hud_apply_response(const String& body, bool* active_out, int* count_out) {
   if (!scene.isNull()) {
     const uint32_t seq = scene["seq"] | 0;
     if (seq != scene_seq) {
+      // A gyrobar element carries the axis mapping; entering the mode
+      // (element appears) zeroes the on-device orientation.
+      const bool had_bar = gyrobar.on;
+      for (JsonObject el : scene["els"].as<JsonArray>()) {
+        if (strcmp(el["t"] | "", "gyrobar") == 0) {
+          imu_config_axes(el["yaw"] | "-z", el["pitch"] | "-y");
+          if (!had_bar) imu_zero();
+        }
+      }
       // render_scene's frame_start zeroes scene_seq; record the new seq after
       // drawing so the invalidation logic stays in one place.
       render_scene(scene);
       scene_seq = seq;
+      if (gyrobar.on) {
+        serializeJson(scene, last_scene_json);
+      } else {
+        last_scene_json = "";
+      }
     }
   }
   return true;
@@ -395,4 +450,24 @@ bool hud_apply_response(const String& body, bool* active_out, int* count_out) {
 
 uint32_t hud_scene_seq() {
   return scene_seq;
+}
+
+
+void hud_tick() {
+  static uint32_t last = 0;
+  if (!gyrobar.on || last_scene_json.length() == 0) {
+    return;
+  }
+  const uint32_t now = millis();
+  if (now - last < 40) {
+    return;
+  }
+  last = now;
+  JsonDocument doc;
+  if (deserializeJson(doc, last_scene_json) != DeserializationError::Ok) {
+    return;
+  }
+  const uint32_t keep = scene_seq;
+  render_els(doc["els"].as<JsonArray>(), nullptr);
+  scene_seq = keep;  // a local redraw is not a new server scene
 }

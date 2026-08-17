@@ -18,6 +18,9 @@ void hud_message(const char* line1, const char* line2);
 // Message plus bold corner brackets at the physical panel corners (no
 // padding) - camera-alignment grid for demo filming, shown on boot screens.
 void hud_boot_align(const char* line1, const char* line2);
+// Called from loop(): re-renders the current scene locally (~25 Hz) while
+// it carries live elements (gyro-driven HUD bars).
+void hud_tick();
 void hud_rec(uint32_t seconds, bool capped);
 void hud_thinking();
 void hud_error(const char* msg);

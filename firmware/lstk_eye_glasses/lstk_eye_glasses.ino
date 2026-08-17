@@ -275,6 +275,7 @@ void loop() {
   }
 
   imu_poll(net_server_host());  // 100 Hz gyro datagrams while online
+  hud_tick();                    // live HUD bars from the on-device gyro
 
   const ButtonEvent ev = buttons_poll();
   switch (state) {

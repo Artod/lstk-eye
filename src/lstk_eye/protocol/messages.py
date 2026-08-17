@@ -80,6 +80,23 @@ class LineEl(BaseModel):
     y1: int
 
 
+class GyroBarEl(BaseModel):
+    """Live HUD bars drawn by the device from its own gyro: an elevation
+    scale on the left and an azimuth scale along the bottom of the visible
+    area with bold ticks at the head's yaw/pitch relative to when the
+    element first appeared. Axis strings as in ArmConfig.imu_*_axis."""
+
+    t: Literal["gyrobar"] = "gyrobar"
+    x0: int = 0
+    y0: int = 0
+    x1: int = 127
+    y1: int = 63
+    yaw: str = "-z"
+    pitch: str = "-y"
+    span_yaw: float = 40.0
+    span_pitch: float = 25.0
+
+
 class TriEl(BaseModel):
     """Predator-style reticle: three ticks at the vertices of a triangle of
     circumradius ``r`` around ``x, y`` plus a center dot. Wide while
@@ -101,7 +118,9 @@ class TargetEl(BaseModel):
     r: int = 12
 
 
-DisplayElement = Annotated[TextEl | ArrowEl | ChevronEl | TargetEl | TriEl | LineEl, Field(discriminator="t")]
+DisplayElement = Annotated[
+    TextEl | ArrowEl | ChevronEl | TargetEl | TriEl | LineEl | GyroBarEl, Field(discriminator="t")
+]
 
 
 class DisplayScene(BaseModel):
