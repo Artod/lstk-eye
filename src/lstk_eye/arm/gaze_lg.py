@@ -4,8 +4,8 @@ Learned matching handles what SIFT cannot on this rig: a wide baseline
 between the glasses and the arm camera, low-texture walls, JPEG-soft eye
 frames. Measured on 100 live pairs: 100% registrations vs 42% for SIFT,
 3x the locally supported ones. ~50 ms per registration on Apple silicon
-(arm-frame extraction 22 ms + matching 28 ms; the eye frame is extracted
-once when it arrives). Same interface as :class:`GazeMatcher`.
+(arm-frame extraction 22 ms + matching 13 ms at 512 keypoints; the eye
+frame is extracted once when it arrives). Same interface as :class:`GazeMatcher`.
 """
 
 import logging
@@ -22,7 +22,7 @@ log = logging.getLogger(__name__)
 class LightGlueMatcher:
     def __init__(
         self,
-        max_keypoints: int = 1024,
+        max_keypoints: int = 512,
         min_inliers: int = 10,
         local_sigma: float = 0.12,
         work_width: int = 640,

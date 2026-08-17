@@ -152,6 +152,8 @@ class GazeTargetSource(TargetSource):
         jump_frac: float = 0.2,
         async_registration: bool = True,
         history: int = 12,
+        jump_votes: int = 1,
+        eye_features_async: bool = True,
     ):
         self._matcher = matcher
         self._gaze = gaze_xy
@@ -168,10 +170,15 @@ class GazeTargetSource(TargetSource):
         self.last_reg_ms = 0.0
         self._min_local = min_local_support
         self._jump = jump_frac
+        self._jump_votes = jump_votes
         self._pending: tuple[float, float] | None = None
+        self.last_reg_latency_ms = 0.0  # eye frame arrival -> anchor applied
+        self._eye_features_async = eye_features_async and async_registration
+        self._eye_pending: np.ndarray | None = None  # raw eye frame awaiting features
         # Set by the owner (arm service): False while the arm is moving -
         # a blurred, mid-swing frame is not worth registering against.
         self.arm_settled = True
+        self._arm_sharp_ref = 0.0
         # Frame history for catch-up: (frame_id, gray).
         self._hist: deque[tuple[int, np.ndarray]] = deque(maxlen=history)
         self._frame_id = 0
@@ -193,8 +200,17 @@ class GazeTargetSource(TargetSource):
             self._reg_wake.notify_all()
 
     def set_eye_frame(self, gray: np.ndarray) -> None:
-        # Feature extraction of the eye frame happens here, on the caller's
-        # (HTTP) thread - never inside the arm loop.
+        """Called from the HTTP thread on every preview. Returns at once: the
+        feature extraction runs in the registration worker so the device
+        gets its response (and starts the next capture) ~25 ms sooner."""
+        if self._eye_features_async:
+            with self._lock:
+                self._eye_pending = gray  # newest wins; older unprocessed frames are dropped
+                self._reg_wake.notify_all()
+            return
+        self._ingest_eye(gray)
+
+    def _ingest_eye(self, gray: np.ndarray) -> None:
         if self._matcher.set_eye_frame(gray):
             with self._lock:
                 self._eye_ts = time.monotonic()
@@ -207,10 +223,18 @@ class GazeTargetSource(TargetSource):
     def _reg_loop(self) -> None:
         while not self._reg_stop.is_set():
             with self._lock:
-                while self._req is None and not self._reg_stop.is_set():
+                while self._req is None and self._eye_pending is None and not self._reg_stop.is_set():
                     self._reg_wake.wait(timeout=0.5)
                 if self._reg_stop.is_set():
                     return
+                eye = self._eye_pending
+                self._eye_pending = None
+            if eye is not None:
+                self._ingest_eye(eye)  # extraction outside the HTTP path
+                continue
+            with self._lock:
+                if self._req is None:
+                    continue
                 fid, bgr, ver = self._req
                 self._req = None
                 self._reg_busy = True
@@ -263,7 +287,7 @@ class GazeTargetSource(TargetSource):
             # Kick a registration when a new eye frame is waiting, the arm
             # is settled (or nothing is tracked yet), and none is in flight.
             want = self._eye_version != self._registered_version
-            if want and (self.arm_settled or not self._tracker.alive) and not self._reg_busy and self._req is None:
+            if want and not self._reg_busy and self._req is None and self._sharp_enough(gray):
                 self._registered_version = self._eye_version  # claimed; a failure re-arms below
                 if self._async:
                     self._req = (fid, frame_bgr.copy(), self._eye_version)
@@ -287,6 +311,16 @@ class GazeTargetSource(TargetSource):
         self.mode = "tracking"
         return Target(x=p[0] / w, y=p[1] / h, label="gaze")
 
+    def _sharp_enough(self, gray: np.ndarray) -> bool:
+        """A mid-swing arm frame is smeared; register only on frames as sharp
+        as the arm produces when it is (nearly) still. Replaces gating on the
+        arm being settled, so a new gaze can supersede an in-flight one."""
+        # Cheap proxy on a downscaled frame.
+        small = gray[::4, ::4]
+        sharp = float(cv2.Laplacian(small, cv2.CV_64F).var())
+        self._arm_sharp_ref = max(self._arm_sharp_ref * 0.995, sharp)
+        return sharp >= 0.5 * self._arm_sharp_ref
+
     def _apply_registration(self, fid: int, ver: int, m, w: int, h: int) -> None:
         if m is None or m.local_support < self._min_local:
             # Failed / unsupported: let a fresh eye frame retry (mark this
@@ -296,13 +330,13 @@ class GazeTargetSource(TargetSource):
                     if self._registered_version == ver:
                         self._registered_version = ver - 1
             return
-        if self._tracker.alive and self._tracker.point is not None:
+        if self._jump_votes > 1 and self._tracker.alive and self._tracker.point is not None:
+            # Optional (SIFT-era) guard: a big jump needs agreeing
+            # registrations in a row. Off by default with LightGlue - it
+            # cost a full eye-frame cycle on every deliberate head turn.
             tx, ty = self._tracker.point
             far = abs(m.x - tx / w) > self._jump or abs(m.y - ty / h) > self._jump
             if far:
-                # A big jump needs two agreeing registrations in a row; a
-                # single one is more often a bad homography than the wearer
-                # actually looking elsewhere.
                 if self._pending is None or abs(self._pending[0] - m.x) > 0.1 or abs(self._pending[1] - m.y) > 0.1:
                     self._pending = (m.x, m.y)
                     return
@@ -310,6 +344,7 @@ class GazeTargetSource(TargetSource):
             else:
                 self._pending = None
         self.last_inliers = m.inliers
+        self.last_reg_latency_ms = (time.monotonic() - self._eye_ts) * 1000
         # Seed the tracker on the frame the registration was computed on,
         # then replay Lucas-Kanade through every frame captured since.
         with self._lock:

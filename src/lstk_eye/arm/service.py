@@ -519,6 +519,8 @@ class ArmService:
                         },
                         "cmd": bool(self._t_cmd),
                         "locked": self._locked,
+                        "reg_latency_ms": round(getattr(self._source, "last_reg_latency_ms", 0.0), 1) if self._source else 0.0,
+                        "reg_ms": round(getattr(self._source, "last_reg_ms", 0.0), 1) if self._source else 0.0,
                     }
                 )
                 + "\n"

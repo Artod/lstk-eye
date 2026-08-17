@@ -317,8 +317,17 @@ def test_head_aim_caches_the_eye_frame_only_when_textured(rig):
     assert glasses.preview(_flat_frame()).scene is None
     assert source.eye_frames == 0, "a flat frame carries no features"
 
-    resp = glasses.preview(_textured_frame())
+    glasses.preview(_textured_frame())
+    # Feature extraction is off the HTTP path (registration worker); give it
+    # a moment, then the status line follows on the next preview.
+    import time as _t
+
+    for _ in range(50):
+        if source.eye_frames >= 1:
+            break
+        _t.sleep(0.02)
     assert source.eye_frames >= 1
+    resp = glasses.preview(_textured_frame())
     assert resp.scene is not None and _said(resp.scene, "AIM: searching")
 
 
