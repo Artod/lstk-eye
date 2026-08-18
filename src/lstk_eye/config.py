@@ -328,6 +328,7 @@ class ModesConfig(BaseModel):
     protect_phrases: list[str] = Field(
         default_factory=lambda: [
             "protect me", "protect", "guard me", "guard mode",
+            "протект ми", "протект", "протэкт",
             "защити", "защищай", "защита", "охраняй", "охрана",
             # English said by a Russian speaker, transcribed in Cyrillic
             "протект", "протекшн", "гард",
@@ -336,6 +337,7 @@ class ModesConfig(BaseModel):
     headaim_phrases: list[str] = Field(
         default_factory=lambda: [
             "manual mode", "manual", "head aim", "follow my head", "follow me",
+            "мануал мод", "мануал", "мэнуал", "менуал",
             "ручной режим", "ручной", "за головой", "следи за взглядом",
         ]
     )

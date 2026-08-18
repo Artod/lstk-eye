@@ -257,10 +257,11 @@ class FeetechArm(ArmBus):
 
     def health(self) -> dict[str, dict[str, float]]:
         out = {}
-        for name, c in self._cal.items():
-            v, _, _ = self._ph.read1ByteTxRx(self._port, c.id, _ADDR_PRESENT_VOLTAGE)
-            t, _, _ = self._ph.read1ByteTxRx(self._port, c.id, _ADDR_PRESENT_TEMPERATURE)
-            out[name] = {"volt": v / 10.0, "temp_c": float(t)}
+        with self._io_lock:  # shares the port with the follower thread
+            for name, c in self._cal.items():
+                v, _, _ = self._ph.read1ByteTxRx(self._port, c.id, _ADDR_PRESENT_VOLTAGE)
+                t, _, _ = self._ph.read1ByteTxRx(self._port, c.id, _ADDR_PRESENT_TEMPERATURE)
+                out[name] = {"volt": v / 10.0, "temp_c": float(t)}
         return out
 
     def close(self) -> None:

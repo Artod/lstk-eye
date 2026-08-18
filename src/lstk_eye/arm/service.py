@@ -63,6 +63,8 @@ class ArmService:
         self._follow_lock = threading.Lock()
         self._park_due: float | None = None
         self._residual_deg = 0.0
+        self._health: dict = {}
+        self._health_ts = 0.0
         self._source: TargetSource | None = None
         self._last_target: Target | None = None
         self._last_target_ts = 0.0
@@ -667,6 +669,36 @@ class ArmService:
         best = min(self._pose_hist, key=lambda h: abs(h[0] - t))
         return best[1], best[2]
 
+    def _telemetry_lines(self, target: Target | None, status: str) -> list[str]:
+        """Terminal-style readout for the demo stream: mode, aim, joints,
+        servo health (polled ~1 Hz), loop rate."""
+        src = self._source
+        now = time.monotonic()
+        if now - self._health_ts > 1.0:
+            self._health_ts = now
+            try:
+                self._health = self._bus.health()
+            except Exception:
+                self._health = {}
+        mode = "PROTECT" if (src is not None and src.name == "person") else (
+            "HEAD-AIM" if src is not None else "STANDBY"
+        )
+        lines = [f"MODE   {mode}", f"STATUS {status.upper()[:16]}"]
+        if target is not None:
+            lines.append(f"TGT    X{target.x:.3f} Y{target.y:.3f}")
+        lines.append(f"AZ/EL  {self._aim.pan:6.1f} {self._aim.tilt:6.1f}")
+        if self._measured is not None:
+            lines.append(f"ENC    {self._measured[0]:6.1f} {self._measured[1]:6.1f}")
+        h = self._health
+        if h:
+            volts = [v["volt"] for v in h.values()]
+            temps = [v["temp_c"] for v in h.values()]
+            lines.append(f"BUS    {min(volts):.1f}V  {max(temps):.0f}C")
+        if self._gyro is not None and getattr(src, "uses_head_gyro", False):
+            lines.append(f"IMU    {self._gyro.rate_hz:.0f}Hz  {self._phase().upper()}")
+        lines.append(f"LOOP   {self._fps:.0f}Hz  {self._t_detect:.0f}ms")
+        return lines
+
     def _refresh_overlay(self, frame: np.ndarray, target: Target | None, status: str) -> None:
         src = self._source
         stale = bool(
@@ -674,7 +706,11 @@ class ArmService:
             and getattr(src, "uses_head_gyro", False)
             and getattr(src, "anchor_eye_ts", 0.0) <= self._head_moved_at
         )
-        overlay = _draw_overlay(frame, target, status, stale=stale)
+        overlay = _draw_overlay(
+            frame, target, status, stale=stale,
+            telemetry=self._telemetry_lines(target, status),
+            accent=(0, 40, 255) if (src is not None and src.name == "person") else (0, 200, 255),
+        )
         ok, jpg = cv2.imencode(".jpg", overlay, [cv2.IMWRITE_JPEG_QUALITY, 70])
         if ok:
             self._overlay = jpg.tobytes()
@@ -718,20 +754,42 @@ def _cone(center: float, half_range: float, hard: tuple[float, float]) -> tuple[
 
 
 def _draw_overlay(
-    frame: np.ndarray, target: Target | None, status: str, stale: bool = False
+    frame: np.ndarray,
+    target: Target | None,
+    status: str,
+    stale: bool = False,
+    telemetry: list[str] | None = None,
+    accent: tuple[int, int, int] = (0, 60, 255),
 ) -> np.ndarray:
     out = frame.copy()
     h, w = out.shape[:2]
     cx, cy = w // 2, h // 2
+    # Frame furniture: thin corner brackets in the accent color.
+    L = 22
+    for (px, py, sx, sy) in ((6, 6, 1, 1), (w - 7, 6, -1, 1), (6, h - 7, 1, -1), (w - 7, h - 7, -1, -1)):
+        cv2.line(out, (px, py), (px + sx * L, py), accent, 2)
+        cv2.line(out, (px, py), (px, py + sy * L), accent, 2)
+    if telemetry:
+        # Top-right telemetry block, monospace-ish, on a translucent dark
+        # panel with an accent border - the terminal look.
+        font, fs, lh = cv2.FONT_HERSHEY_SIMPLEX, 0.45, 17
+        tw = max(cv2.getTextSize(t, font, fs, 1)[0][0] for t in telemetry) + 16
+        th = lh * len(telemetry) + 12
+        x0, y0 = w - tw - 12, 12
+        panel = out[y0 : y0 + th, x0 : x0 + tw]
+        cv2.addWeighted(panel, 0.35, np.zeros_like(panel), 0.65, 0, panel)
+        cv2.rectangle(out, (x0, y0), (x0 + tw, y0 + th), accent, 1)
+        for i, line in enumerate(telemetry):
+            cv2.putText(out, line, (x0 + 8, y0 + 14 + i * lh), font, fs, accent, 1, cv2.LINE_AA)
     # Center reticle: the point the arm keeps on the target.
-    cv2.circle(out, (cx, cy), 14, (255, 220, 0), 1)
-    cv2.line(out, (cx - 22, cy), (cx - 8, cy), (255, 220, 0), 1)
-    cv2.line(out, (cx + 8, cy), (cx + 22, cy), (255, 220, 0), 1)
-    cv2.line(out, (cx, cy - 22), (cx, cy - 8), (255, 220, 0), 1)
-    cv2.line(out, (cx, cy + 8), (cx, cy + 22), (255, 220, 0), 1)
+    cv2.circle(out, (cx, cy), 14, accent, 1)
+    cv2.line(out, (cx - 22, cy), (cx - 8, cy), accent, 1)
+    cv2.line(out, (cx + 8, cy), (cx + 22, cy), accent, 1)
+    cv2.line(out, (cx, cy - 22), (cx, cy - 8), accent, 1)
+    cv2.line(out, (cx, cy + 8), (cx, cy + 22), accent, 1)
     if target is not None:
         for (bx, by, bw, bh, chosen) in target.boxes:
-            color = (0, 60, 255) if chosen else (120, 120, 120)
+            color = accent if chosen else (120, 120, 120)
             cv2.rectangle(
                 out, (int(bx * w), int(by * h)), (int((bx + bw) * w), int((by + bh) * h)), color, 2
             )
@@ -743,9 +801,9 @@ def _draw_overlay(
             # miss; the new anchor replaces it within a registration.
             cv2.circle(out, (tx, ty), 6, (140, 140, 140), 1)
         else:
-            cv2.drawMarker(out, (tx, ty), (0, 60, 255), cv2.MARKER_CROSS, 24, 2)
-            cv2.line(out, (cx, cy), (tx, ty), (0, 60, 255), 1)
+            cv2.drawMarker(out, (tx, ty), accent, cv2.MARKER_CROSS, 24, 2)
+            cv2.line(out, (cx, cy), (tx, ty), accent, 1)
             if target.label:
-                cv2.putText(out, target.label, (tx + 12, ty - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 60, 255), 2)
-    cv2.putText(out, status, (10, h - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 220, 0), 2)
+                cv2.putText(out, target.label.upper(), (tx + 12, ty - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, accent, 2)
+    cv2.putText(out, status.upper(), (12, h - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.6, accent, 2)
     return out
