@@ -81,21 +81,54 @@ again restarts from point 1. Mirrored solutions (camera rotation config off
 by 180) are accepted - calibration still works, a warning lands in the log.
 
 ### Modes (arm)
-Enter: say a cue - "protect me" / "защити" (person tracking) or "manual mode" /
-"ручной режим" (arm follows the wearer's gaze). Any running chat or calibration
-ends; a mode owns the screen until it is stopped.
+Enter: say a cue. The phrase lists live in `[modes]` (config) and are matched by word
+stems, so inflections and the usual mis-transcriptions of English said with a Russian
+accent still hit:
+
+| Mode | Cues (defaults) |
+|---|---|
+| person-follow | `protect me`, `protect`, `guard me`, `guard mode`; «защити», «защищай», «защита», «охраняй», «охрана»; transliterations «протект ми», «протект», «протэкт», «протекшн», «гард» |
+| head-aim | `manual mode`, `manual`, `head aim`, `follow my head`, `follow me`; «ручной режим», «ручной», «за головой», «следи за взглядом»; transliterations «мануал мод», «мануал», «мэнуал», «менуал» |
+| stop (any mode) | `stop`, `stand down`, `at ease`, `release`; «стоп», «отбой», «хватит», «вольно» |
+
+Any running chat or calibration ends; a mode owns the screen until it is stopped.
+
+**Person-follow** shows one centered line plus the exit hint, refreshed on the preview
+heartbeat (the line only redraws when it actually changes):
 
 | Screen | Meaning |
 |---|---|
-| `PROTECT: scanning` / `no one` / `1 person` / `N people` + `say stop / 2click` | arm status, refreshed on the preview heartbeat |
-| `AIM: waiting eye` / `searching` / `locked` + reticle + `say stop / 2click` | reticle marks the point of view carried to the arm |
-| `no arm` + `enable [arm] in config` | cue heard, arm not configured/available; nothing changes |
-| `<mode> off` | mode ended (voice "stop"/"отбой"/cancel, or double click) |
+| `PROTECT: scanning` + `say stop / 2click` | just started, nothing evaluated yet |
+| `PROTECT: no target` | detector sees nobody |
+| `PROTECT: 1 target` / `PROTECT: N targets` | how many people are in the arm's view |
+| `PROTECT: holding` | the tracked person dropped out for a moment; the arm holds the last aim instead of jumping to someone else |
 
-While a mode runs: single click is ignored (no photo buffer), next/prev/repeat
-do nothing, another mode's cue switches modes directly, any other speech
-re-shows the mode line. After `<mode> off` the glasses are idle: click + ask
-as usual.
+**Head-aim** replaces the status line with an instrument panel, because here the wearer
+needs to know what the machine is doing right now:
+
+- a **triangle reticle** (Predator, 1987) at the center of the visible area: wide while
+  the arm slews, contracting as the residual closes, and collapsing to three dots plus a
+  center pixel on lock. The device tweens the radius between scenes, so it reads as one
+  continuous motion rather than a slideshow.
+- one **word** centered on top, the arm's phase: `slewing` (head or arm still moving),
+  `locking` (anchored, closing the last degrees), `locked`, and `searching` - which is
+  also what shows right after the cue, before any preview frame has been registered.
+- the **elevation bar** down the left edge, drawn by the device itself from its own gyro
+  at ~25 Hz - a tick showing head pitch relative to the attitude at mode start (the
+  server's first scene carries the zero flag, so the bar always starts centered).
+- `delta 1.4` bottom-left: the remaining aim error in degrees while converging;
+  `delta --` while slewing or searching, so the row never flickers in and out.
+
+| Screen | Meaning |
+|---|---|
+| `no arm` + `enable [arm] in config` | cue heard, arm not configured or unavailable; nothing else changes |
+| `protect off` / `headaim off` | mode ended (voice stop phrase, voice "cancel", or double click) |
+
+While a mode runs: a single click is ignored (nothing is buffered, the mode's screen
+stays), next/prev/repeat do nothing, another mode's cue switches modes directly - the arm
+hands over in place instead of parking and rising again - and any other speech re-shows
+the mode's screen. After `<mode> off` the glasses are idle: click + ask as usual, and the
+arm parks itself.
 
 ### Errors
 Any error screen: `! error` + reason + `2click = reset` - on both server
@@ -120,7 +153,8 @@ All wearer-facing strings live in `SceneComposer` and this table; keep them
 | done | `done` |
 | calibration end | `calibrated` + `hold btn + ask` |
 | calibration abort | `calibration off` |
-| mode running | `PROTECT: <status>` / `AIM: <status>` + `say stop / 2click` |
+| mode running (person-follow) | `PROTECT: <status>` + `say stop / 2click` |
+| mode running (head-aim) | phase word + reticle + elevation bar + `delta <deg>` |
 | mode ended | `<mode> off` |
 | mode without arm | `no arm` + `enable [arm] in config` |
 | error | `! <reason>` + `2click = reset` |

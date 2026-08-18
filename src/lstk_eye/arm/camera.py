@@ -52,6 +52,19 @@ class Cv2Camera(FrameSource):
     ):
         import cv2
 
+        if name:
+            # USB re-plugs reshuffle AVFoundation indices; the device name is
+            # stable. Fall back to the configured index if the name is not
+            # found or the resolved device will not open.
+            resolved = resolve_camera_index(name)
+            if resolved is not None and resolved != index:
+                probe = cv2.VideoCapture(resolved)
+                if probe.isOpened():
+                    probe.release()
+                    log.info("arm camera '%s' resolved to index %d (config had %d)", name, resolved, index)
+                    index = resolved
+                else:
+                    probe.release()
         self._cap = cv2.VideoCapture(index)
         if not self._cap.isOpened():
             raise HardwareError(
@@ -80,7 +93,12 @@ class Cv2Camera(FrameSource):
 
     def _run(self) -> None:
         while not self._stop.is_set():
-            ok, frame = self._cap.read()
+            try:
+                ok, frame = self._cap.read()
+            except Exception:  # a driver hiccup must not end the capture thread
+                log.exception("arm camera read failed")
+                time.sleep(0.05)
+                continue
             if not ok or frame is None:
                 time.sleep(0.02)
                 continue

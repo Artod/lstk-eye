@@ -161,7 +161,7 @@ class ArmConfig(BaseModel):
     # Preferred: pick the camera by (part of) its name; indices reshuffle
     # whenever USB is re-plugged (the arm camera once became the laptop's
     # FaceTime camera mid-session). Empty = use camera_index as is.
-    camera_name: str = ""  # OpenCV index of the arm camera (0 is usually the built-in)
+    camera_name: str = ""
     camera_width: int = 640
     camera_height: int = 480
     camera_fps: int = 30
@@ -200,8 +200,9 @@ class ArmConfig(BaseModel):
     # The frame was exposed this long before the loop sees it: the joint
     # pose it is paired with is looked up that far back in time.
     camera_latency_s: float = 0.08
-    # Above this joint speed (deg per loop tick) frames are too smeared to
-    # trust; commands are held until the swing slows. 0 = never hold.
+    # Joint speed (deg per loop tick) below which the arm counts as settled:
+    # decides the retarget threshold and the fine-finish profile. 0 = always
+    # settled.
     settle_deg_per_tick: float = 10.0
     # Soft travel limits around the startup pose (degrees each way).
     pan_range_deg: float = 80.0
@@ -210,7 +211,7 @@ class ArmConfig(BaseModel):
     # (0 disables the return: lost target = hold still where it last looked).
     return_home_s: float = 2.0
     # Edge pursuit: a target that left THROUGH a frame edge (crouched below
-    # the gun, stepped out sideways) is followed with one step of this many
+    # the frame, stepped out sideways) is followed with one step of this many
     # degrees in the exit direction before giving up.
     pursue_edge: float = 0.30  # |x-0.5| or |y-0.5| beyond this counts as "at the edge"
     pursue_deg: float = 20.0
@@ -228,6 +229,10 @@ class ArmConfig(BaseModel):
     # After a mode ends, wait this long before parking: a mode switch
     # (stop + start) hands the arm over in place instead of park-and-rise.
     handover_grace_s: float = 0.4
+    # Diagnostics: record each mode activation (overlay mp4 + jsonl telemetry
+    # under runs/arm, registration pairs under runs/gaze) - what the tuning
+    # sessions were done from. Off to keep the disk quiet.
+    record_runs: bool = True
     # Seconds for the glide between stances.
     stance_s: float = 1.8
     detector: Literal["yolo", "mock"] = "yolo"
@@ -287,15 +292,15 @@ class ArmConfig(BaseModel):
     servo_p: int = 16
     servo_d: int = 32
     # Servo-side integral term on the aiming joints only: kills the
-    # steady-state sag of a P controller under the gun's load (measured:
+    # steady-state sag of a P controller under the payload's weight (measured:
     # 1 deg -> 0.25 deg). The outer loop then needs no integrator at all.
     servo_i: int = 16
     # Trajectory generator between the current command and the desired aim:
     # velocity/acceleration limits (deg/s, deg/s^2) shape every move into a
     # smooth ramp - fast from afar, gentle on arrival, never a reversal on
     # detector jitter.
-    # "Heavy weapon" profile: fast but with bounded acceleration, so a
-    # 30 deg slew is one clean motion (~0.3 s), no jerk at the ends.
+    # Slew profile: fast but with bounded acceleration, so a 30 deg slew is
+    # one clean motion (~0.3 s), no jerk at the ends.
     traj_v_max: float = 320.0
     traj_a_max: float = 1200.0
     # Goal hysteresis: a fresh measurement re-targets the arm only when the
@@ -304,7 +309,7 @@ class ArmConfig(BaseModel):
     # is swinging, frame<->pose pairing is noisier, so the bar is higher.
     retarget_deg: float = 1.5
     retarget_moving_deg: float = 12.0
-    # Sniper finish: once the arm has settled, residual corrections smaller
+    # Fine finish: once the arm has settled, residual corrections smaller
     # than fine_deg are flown at a gentle profile (fine_v_max deg/s) - fast
     # slew to the area, calm precise finish, no twitching at the target.
     fine_deg: float = 6.0

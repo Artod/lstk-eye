@@ -60,6 +60,33 @@ A click only counts on `marker OK` - clicking on any other line keeps you on
 the same point. Saying "calibrate" again restarts from point 1; double click
 exits at any moment.
 
+## Head-aim: two distances, not one
+
+The arm's head-aim mode needs the same thing the HUD does - where the wearer's line of
+sight lands in the *camera* image - but at room distance rather than desk distance. Since
+the camera sits a few centimeters off the eye, that point moves with target distance:
+it is a ray seen from a slightly different origin, so the image point follows
+`p(d) = p_inf + k/d`. One calibration pins one distance; two pin the line.
+
+```toml
+[arm]
+# [distance_m, x, y] per calibration, normalized image coordinates
+gaze_points = [[0.6, 0.52, 0.55], [3.0, 0.50, 0.49]]
+gaze_distance_m = 2.5    # the distance the current scene is at
+gaze_offset_x = 0.0      # fine boresight trim, fractions of the frame
+gaze_offset_y = 0.0
+```
+
+Run the normal three-point procedure at each distance and copy the resulting
+`[calibration] center_x/center_y` into a `gaze_points` row together with the distance you
+measured it at. With two rows the server interpolates in `1/d` for whatever
+`gaze_distance_m` says (2-3 m across a room, 0.6 at a desk); with one row that row is
+used as is; with none it falls back to the `[calibration]` center.
+
+`gaze_offset_x/y` is the last trim: aim at a distant object, see where the arm actually
+points, and nudge. It is added on top of the interpolated point, so it corrects a
+constant boresight error without disturbing the distance model.
+
 ## Debugging
 
 Every calibration click is saved under `runs/calibration/`:

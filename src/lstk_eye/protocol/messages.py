@@ -81,10 +81,11 @@ class LineEl(BaseModel):
 
 
 class GyroBarEl(BaseModel):
-    """Live HUD bars drawn by the device from its own gyro: an elevation
-    scale on the left and an azimuth scale along the bottom of the visible
-    area with bold ticks at the head's yaw/pitch relative to when the
-    element first appeared. Axis strings as in ArmConfig.imu_*_axis."""
+    """Live HUD bar drawn by the device from its own gyro: an elevation
+    scale on the left of the visible area with a tick at the head's pitch
+    relative to the attitude when ``zero`` was last sent (mode start).
+    Yaw is carried for a possible azimuth bar; the current firmware draws
+    pitch only. Axis strings as in ArmConfig.imu_*_axis."""
 
     t: Literal["gyrobar"] = "gyrobar"
     x0: int = 0

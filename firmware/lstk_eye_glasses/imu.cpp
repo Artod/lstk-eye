@@ -104,14 +104,11 @@ void imu_poll(const String& server_ip) {
   }
   const float ax = raw[0] / 16384.0f, ay = raw[1] / 16384.0f, az = raw[2] / 16384.0f;
   const float gx = raw[4] / kGyroLsbPerDps, gy = raw[5] / kGyroLsbPerDps, gz = raw[6] / kGyroLsbPerDps;
-  // Local orientation for the HUD bars (100 Hz):
-  //  - pitch: accelerometer tilt (gravity, drift-free) fused with the gyro
-  //    rate for smoothness (complementary filter); sign auto-detected
-  //    against the gyro so mounting does not matter;
-  //  - yaw: gyro integral (no gravity reference) with recentering when the
-  //    head is still, so drift can never park the tick in the corner.
-  //  "Still" comes from the accelerometer (|a| ~ 1 g and steady), not from
-  //  the gyro itself - a drifted bias must not hide motion-free moments.
+  // Local orientation for the HUD bar (100 Hz): yaw and pitch are gyro
+  // integrals relative to imu_zero() (the head attitude at mode start),
+  // with very slow recentering while still so drift can never park the
+  // tick. "Still" comes from the accelerometer (|a| ~ 1 g and steady), not
+  // from the gyro itself - a drifted bias must not hide motion-free moments.
   {
     const float g[3] = {gx, gy, gz};
     const float a[3] = {ax, ay, az};

@@ -1,6 +1,6 @@
 """Head-aim ("manual") mode: the arm points where the wearer looks.
 
-Helicopter-gunner style, but with computer vision instead of a head tracker:
+Helmet-sight style, with computer vision alongside the head gyro:
 every preview frame from the glasses is matched into the arm camera's view
 and the calibrated display center - the wearer's line of sight - becomes
 the arm's target. The HUD keeps a small reticle so the wearer knows which

@@ -151,10 +151,10 @@ void draw_tri(int x, int y, int r) {
   display.drawPixel(x, y, SSD1306_WHITE);
 }
 
-// Live HUD bars driven by the on-device gyro: elevation scale on the left,
-// azimuth scale along the bottom, bold ticks at the head's yaw/pitch
-// relative to mode start. Enabled by a "gyrobar" scene element; the UI
-// loop re-renders the current scene at ~25 Hz while it is present.
+// Live HUD bar driven by the on-device gyro: elevation scale on the left
+// with a tick at the head's pitch relative to mode start. Enabled by a
+// "gyrobar" scene element; the UI loop re-renders the current scene at
+// ~25 Hz while it is present.
 struct GyroBar {
   bool on = false;
   int x0 = 0, y0 = 0, x1 = 127, y1 = 63;  // visible area
@@ -178,7 +178,7 @@ void draw_gyrobar() {
 // Last drawn marker (target or arrow) for inter-scene tweening.
 struct MarkerState {
   bool has = false;
-  char type = 0;  // 't' target, 'a' arrow
+  char type = 0;  // 't' target, 'a' arrow, 'r' tri (Predator reticle)
   int x = 0, y = 0, r = 12, angle = 225, len = 12;
 };
 MarkerState last_marker;

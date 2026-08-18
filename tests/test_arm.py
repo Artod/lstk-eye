@@ -566,7 +566,7 @@ def test_person_source_does_not_jump_to_a_stranger_while_holding(monkeypatch):
 
 
 def test_service_pursues_a_target_that_left_through_an_edge():
-    """A person crouching below the gun leaves through the bottom edge: the
+    """A person crouching below the arm leaves through the bottom edge: the
     arm takes one step down (tilt_sign -1 => negative tilt) before it would
     give up and go home."""
     det = MockPersonDetector([_person(0.5, 0.9, 0.2, 0.3, 1)])

@@ -7,6 +7,7 @@ source that classifies faces and returns the stranger, nothing else in the
 arm stack changes.
 """
 
+import logging
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -18,6 +19,8 @@ import numpy as np
 
 from lstk_eye.arm.detect import Detection, PersonDetector
 from lstk_eye.arm.gaze import PointTracker
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -54,7 +57,8 @@ def _iou(a: Detection, b: Detection) -> float:
 class PersonTargetSource(TargetSource):
     """Aim at a person. Lock-on policy: keep following the tracked id while
     it is visible; otherwise pick the largest (nearest) person. The aim point
-    is the box center - mid-body, per the brief."""
+    is the detector's torso center when pose keypoints are available, else
+    the box center."""
 
     name = "person"
 
@@ -150,10 +154,8 @@ class GazeTargetSource(TargetSource):
         stale_s: float = 1.5,
         tracker: PointTracker | None = None,
         min_local_support: int = 2,
-        jump_frac: float = 0.2,
         async_registration: bool = True,
         history: int = 12,
-        jump_votes: int = 1,
         eye_features_async: bool = True,
     ):
         self._matcher = matcher
@@ -167,22 +169,20 @@ class GazeTargetSource(TargetSource):
         self._eye_version = 0
         self._registered_version = -1
         self.mode = "idle"  # idle | registered | tracking - for status/telemetry
-        self.last_ms = 0.0
         self.last_reg_ms = 0.0
         self._min_local = min_local_support
-        self._jump = jump_frac
-        self._jump_votes = jump_votes
         self._pending: tuple[float, float] | None = None
         self.last_reg_latency_ms = 0.0  # eye frame arrival -> anchor applied
         # Set by the owner (arm service): monotonic time of the last head turn.
         self.head_moved_at = 0.0
+        self._dumped = 0
         self.still_jump = 0.08  # frame fraction (~5 deg) - a jump while still needs a second vote
         # Capture time (monotonic) of the eye frame behind the current anchor:
         # lets the owner ignore anchors that predate the last head turn.
         self.anchor_eye_ts = 0.0
         self._eye_ts_by_version: dict[int, float] = {}
         self._eye_features_async = eye_features_async and async_registration
-        self._eye_pending: np.ndarray | None = None  # raw eye frame awaiting features
+        self._eye_pending: tuple[np.ndarray, float] | None = None  # (gray, captured_at) awaiting features
         # Set by the owner (arm service): False while the arm is moving -
         # a blurred, mid-swing frame is not worth registering against.
         self.arm_settled = True
@@ -234,34 +234,45 @@ class GazeTargetSource(TargetSource):
     # --- registration worker -----------------------------------------------
 
     def _reg_loop(self) -> None:
+        # Nothing in here may end the worker: a dead worker means head-aim
+        # keeps tracking a frozen anchor with no visible error.
         while not self._reg_stop.is_set():
-            with self._lock:
-                while self._req is None and self._eye_pending is None and not self._reg_stop.is_set():
-                    self._reg_wake.wait(timeout=0.5)
-                if self._reg_stop.is_set():
-                    return
-                eye = self._eye_pending
-                self._eye_pending = None
-            if eye is not None:
-                self._ingest_eye(eye[0], eye[1])  # extraction outside the HTTP path
-                continue
-            with self._lock:
-                if self._req is None:
-                    continue
-                fid, bgr, ver = self._req
-                self._req = None
-                self._reg_busy = True
-            t0 = time.perf_counter()
             try:
-                m = self._matcher.locate(bgr, self._gaze)
-            except Exception:  # a matcher hiccup must not kill the worker
-                m = None
-            self.last_reg_ms = (time.perf_counter() - t0) * 1000
-            gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr
-            self._debug_dump(gray, m)
-            with self._lock:
-                self._res = (fid, ver, m)
-                self._reg_busy = False
+                self._reg_step()
+            except Exception:
+                log.exception("gaze registration worker")
+                with self._lock:
+                    self._reg_busy = False
+                time.sleep(0.05)
+
+    def _reg_step(self) -> None:
+        with self._lock:
+            while self._req is None and self._eye_pending is None and not self._reg_stop.is_set():
+                self._reg_wake.wait(timeout=0.5)
+            if self._reg_stop.is_set():
+                return
+            eye = self._eye_pending
+            self._eye_pending = None
+        if eye is not None:
+            self._ingest_eye(eye[0], eye[1])  # extraction outside the HTTP path
+            return
+        with self._lock:
+            if self._req is None:
+                return
+            fid, bgr, ver = self._req
+            self._req = None
+            self._reg_busy = True
+        t0 = time.perf_counter()
+        try:
+            m = self._matcher.locate(bgr, self._gaze)
+        except Exception:  # a matcher hiccup must not kill the worker
+            m = None
+        self.last_reg_ms = (time.perf_counter() - t0) * 1000
+        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr
+        self._debug_dump(gray, m)
+        with self._lock:
+            self._res = (fid, ver, m)
+            self._reg_busy = False
 
     def _register_sync(self, fid: int, bgr: np.ndarray, ver: int) -> None:
         t0 = time.perf_counter()
@@ -274,11 +285,7 @@ class GazeTargetSource(TargetSource):
     # --- per-frame -----------------------------------------------------------
 
     def target(self, frame_bgr: np.ndarray) -> Target | None:
-        t0 = time.perf_counter()
-        try:
-            return self._target(frame_bgr)
-        finally:
-            self.last_ms = (time.perf_counter() - t0) * 1000
+        return self._target(frame_bgr)
 
     def _target(self, frame_bgr: np.ndarray) -> Target | None:
         gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY) if frame_bgr.ndim == 3 else frame_bgr
@@ -339,12 +346,11 @@ class GazeTargetSource(TargetSource):
 
     def _apply_registration(self, fid: int, ver: int, m, w: int, h: int) -> None:
         if m is None or m.local_support < self._min_local:
-            # Failed / unsupported: let a fresh eye frame retry (mark this
-            # version as not registered again).
-            if m is None or m.local_support < self._min_local:
-                with self._lock:
-                    if self._registered_version == ver:
-                        self._registered_version = ver - 1
+            # Failed, or matched only on the surroundings: let a fresh eye
+            # frame retry (mark this version as not registered again).
+            with self._lock:
+                if self._registered_version == ver:
+                    self._registered_version = ver - 1
             return
         # Outlier guard, ONLY while the head is still: the current anchor and
         # this registration both postdate the last head turn, so the gaze
@@ -367,8 +373,8 @@ class GazeTargetSource(TargetSource):
             else:
                 self._pending = None
         self.last_inliers = m.inliers
-        self.last_reg_latency_ms = (time.monotonic() - self._eye_ts) * 1000
-        self.anchor_eye_ts = self._eye_ts_by_version.get(ver, self._eye_ts)
+        self.last_reg_latency_ms = (time.monotonic() - eye_ts_new) * 1000
+        self.anchor_eye_ts = eye_ts_new
         # Seed the tracker on the frame the registration was computed on,
         # then replay Lucas-Kanade through every frame captured since.
         with self._lock:
@@ -397,8 +403,7 @@ class GazeTargetSource(TargetSource):
     # Diagnostics: every registration attempt (eye frame, arm frame, result)
     # goes to runs/gaze while the source is alive - registration quality is
     # only debuggable with the two pictures side by side.
-    _dump_dir: str | None = "runs/gaze"
-    _dumped = 0
+    _dump_dir: str | None = "runs/gaze"  # None disables (tests set it)
     _DUMP_MAX = 300
 
     def _debug_dump(self, arm_gray: np.ndarray, m) -> None:

@@ -55,7 +55,6 @@ class ArmService:
         # in (``uses_head_gyro``) to have head rotation feed-forward into the
         # goal every tick, ahead of the next vision registration.
         self._gyro = gyro
-        self._gyro_deg = 0.0  # feed-forward applied since the last registration
         self._head_still = True
         self._head_moved_at = 0.0
         self._last_anchor_ts = 0.0
@@ -81,6 +80,7 @@ class ArmService:
         self._rec: cv2.VideoWriter | None = None
         self._rec_log = None
         self._rec_t0 = 0.0
+        self._rec_lock = threading.Lock()
         # Measured (pan, tilt) history for pairing a frame with the pose the
         # arm had when the frame was exposed.
         self._pose_hist: deque[tuple[float, float, float]] = deque(maxlen=64)
@@ -148,13 +148,16 @@ class ArmService:
                 # a short grace lets the next mode take over in place instead
                 # of a park-and-rise detour.
                 self._park_due = time.monotonic() + self._cfg.handover_grace_s
-                self._rec_stop()
             else:
                 self._park_due = None
                 if not had:
                     # From parked: rise to the ready stance first.
                     self._begin_stance(self.rest)
-                self._rec_start(source.name)
+        # Recorder file I/O outside the loop lock.
+        if source is None:
+            self._rec_stop()
+        elif self._cfg.record_runs:
+            self._rec_start(source.name)
         if self._gyro is not None:
             # Whatever the head did while no mode was listening is not a
             # command: start the fast channel from zero.
@@ -164,7 +167,15 @@ class ArmService:
         log.info("arm target source -> %s", source.name if source else "none")
 
     def _rec_start(self, name: str) -> None:
-        self._rec_stop()
+        with self._rec_lock:
+            self._rec_stop_locked()
+            self._rec_start_locked(name)
+
+    def _rec_stop(self) -> None:
+        with self._rec_lock:
+            self._rec_stop_locked()
+
+    def _rec_start_locked(self, name: str) -> None:
         if self._cfg.backend != "feetech":
             return  # diagnostics recordings are for real hardware only
         d = Path("runs/arm")
@@ -175,14 +186,18 @@ class ArmService:
             return
         h, w = got[0].shape[:2]
         self._rec_path = d / f"{name}_{stamp}.mp4"
+        # One frame per loop tick: stamp the file with the loop's real rate
+        # (or the camera's, before it is known) so playback runs at wall
+        # clock instead of the 20 fps guess the first recordings had.
+        fps = self._fps if self._fps > 5.0 else float(self._cfg.camera_fps)
         self._rec = cv2.VideoWriter(
-            str(self._rec_path), cv2.VideoWriter_fourcc(*"mp4v"), 20.0, (w, h)
+            str(self._rec_path), cv2.VideoWriter_fourcc(*"mp4v"), min(fps, 60.0), (w, h)
         )
         self._rec_log = open(d / f"{name}_{stamp}.jsonl", "w")  # noqa: SIM115
         self._rec_t0 = time.monotonic()
         log.info("arm recording -> %s", self._rec_path)
 
-    def _rec_stop(self) -> None:
+    def _rec_stop_locked(self) -> None:
         if self._rec is not None:
             self._rec.release()
             self._rec = None
@@ -449,7 +464,7 @@ class ArmService:
                 if diff > bar:
                     self._aim.aim_from(m_pan, m_tilt, tx, ty)
                     self._t_cmd = 1.0
-                    # Sniper finish: a small correction from rest is flown
+                    # Fine finish: a small correction from rest is flown
                     # gently; a big one (new target) at full profile.
                     self._set_profile(fine=settled and diff <= self._cfg.fine_deg)
         elif target is not None:
@@ -481,7 +496,6 @@ class ArmService:
                 self._set_profile(fine=False)
                 self._locked = False
                 self._lock_streak = 0
-                self._gyro_deg += abs(dyaw) + abs(dpitch)
         elif (
             source is not None
             and self._last_target is not None
@@ -489,7 +503,7 @@ class ArmService:
             and self._cfg.pursue_deg > 0
         ):
             # Just lost it. If it went out through an edge, take one step
-            # that way - a crouch drops the person below the gun, a side
+            # that way - a crouch drops the person below the camera's field, a side
             # step takes them out of the 60 degree view; one nudge usually
             # brings them back in frame.
             lt = self._last_target
@@ -548,18 +562,22 @@ class ArmService:
                 self._fps = 0.9 * self._fps + 0.1 * (1.0 / max(now - self._last_tick, 1e-3))
                 self._t_loop = (now - self._last_tick) * 1000
             self._last_tick = now
+            self._error = ""
+            status = source.status() if source else "idle"
+            if target is not None and self._locked:
+                status = f"{status}  LOCKED"
             if source is not None and now - self._t_report > 5.0:
                 self._t_report = now
                 log.info(
                     "arm loop: %.1f Hz  frame_age %.0f ms  detect %.1f ms  serial %.1f ms",
                     self._fps, self._t_frame_age, self._t_detect, self._t_io,
                 )
-            self._error = ""
-            status = source.status() if source else "idle"
-            if target is not None and self._locked:
-                status = f"{status}  LOCKED"
-            self._refresh_overlay(frame, target, status)
+        # Overlay + telemetry (serial health poll, JPEG encode, mp4 write)
+        # happen OUTSIDE the lock: status() from the HTTP thread must not
+        # wait on them.
+        self._refresh_overlay(frame, target, status)
         return target
+
 
     def _in_lock_zone(self, target: Target, m_pan: float, m_tilt: float) -> bool:
         """Snap-lock with hysteresis: True while the arm should hold still."""
@@ -626,8 +644,9 @@ class ArmService:
         cfg = self._cfg
         v = cfg.fine_v_max if fine else cfg.traj_v_max
         a = cfg.fine_a_max if fine else cfg.traj_a_max
-        for tr in (self._traj_pan, self._traj_tilt):
-            tr.v_max, tr.a_max = v, a
+        with self._follow_lock:  # the follower thread may be inside advance()
+            for tr in (self._traj_pan, self._traj_tilt):
+                tr.v_max, tr.a_max = v, a
 
     def _follow(self, now: float, dt: float | None = None) -> None:
         """Advance the smooth setpoints toward the desired aim and send them
@@ -714,6 +733,10 @@ class ArmService:
         ok, jpg = cv2.imencode(".jpg", overlay, [cv2.IMWRITE_JPEG_QUALITY, 70])
         if ok:
             self._overlay = jpg.tobytes()
+        with self._rec_lock:
+            self._write_rec(overlay, target, status)
+
+    def _write_rec(self, overlay: np.ndarray, target: Target | None, status: str) -> None:
         if self._rec is not None:
             self._rec.write(overlay)
         if self._rec_log is not None:
@@ -765,7 +788,7 @@ def _draw_overlay(
     h, w = out.shape[:2]
     cx, cy = w // 2, h // 2
     thin = cv2.LINE_AA
-    # Aim reticle: where the gun points.
+    # Aim reticle: the camera's optical center, i.e. where the arm points.
     cv2.circle(out, (cx, cy), 14, accent, 1, thin)
     cv2.line(out, (cx - 22, cy), (cx - 8, cy), accent, 1, thin)
     cv2.line(out, (cx + 8, cy), (cx + 22, cy), accent, 1, thin)

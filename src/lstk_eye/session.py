@@ -91,8 +91,8 @@ CANT_SEE_MISSES = 12
 # frames must never reach the planner).
 MIN_PHOTO_WIDTH = 600
 # A find-answer anchored to a mask covering more than this fraction of the
-# frame is too coarse to point at anything ("the whole picture is the
-# clitoris"): a second, zoomed segmentation+planning pass refines it.
+# frame is too coarse to point at anything ("the whole board is the
+# resistor"): a second, zoomed segmentation+planning pass refines it.
 REFINE_AREA = 0.15
 # Synthetic mark ids for refined (second-pass) masks - never collide with
 # the segmenter's 1..max_masks range.
@@ -952,6 +952,13 @@ class DeviceSession:
         log.info("[%s] mode %s started", self.device_id, spec.name)
         return AskResponse(session_id=self.session_id, scene=self._set_scene(scene), active=True)
 
+    def close(self) -> None:
+        """Release everything the session holds outside itself (an active
+        mode owns the arm and may run threads). Called on eviction."""
+        with self._lock:
+            if self._mode is not None:
+                self._stop_mode()
+
     def _stop_mode(self) -> DisplayScene:
         name = self._mode.name if self._mode is not None else "mode"
         if self._mode is not None:
@@ -1006,4 +1013,6 @@ class SessionManager:
             candidates = sorted(
                 self._sessions.items(), key=lambda kv: (kv[1].active, kv[1].last_access)
             )
+            victim = candidates[0][1]
+            victim.close()  # a mode must not outlive its session (arm keeps aiming, threads leak)
             del self._sessions[candidates[0][0]]

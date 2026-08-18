@@ -13,6 +13,7 @@ continuously; the first second after start is bias-only.
 """
 
 import logging
+import math
 import socket
 import threading
 import time
@@ -178,6 +179,8 @@ def parse_datagram(data: bytes) -> ImuSample | None:
             return None
         seq, t_ms = int(parts[1]), int(parts[2])
         vals = [float(v) for v in parts[3:9]]
+        if not all(math.isfinite(v) for v in vals):
+            return None  # one 'nan' would poison the integrator for good
     except (ValueError, IndexError):
         return None
     return ImuSample(seq=seq, t_ms=t_ms, gyro=(vals[0], vals[1], vals[2]), accel=(vals[3], vals[4], vals[5]))

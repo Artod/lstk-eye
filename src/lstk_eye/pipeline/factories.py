@@ -157,8 +157,23 @@ def create_arm_service(cfg: AppConfig):
     raise ConfigError(f"unknown arm backend: {backend}")
 
 
+_GAZE_MATCHER_CACHE: dict = {}
+
+
 def create_gaze_matcher(cfg: AppConfig):
-    """Registration backend for head-aim (see ArmConfig.gaze_matcher)."""
+    """Registration backend for head-aim (see ArmConfig.gaze_matcher). The
+    learned matcher (weights on the GPU, warm-up pass) is built once per
+    process and reused across activations."""
+    kind = cfg.arm.gaze_matcher
+    if kind in _GAZE_MATCHER_CACHE:
+        return _GAZE_MATCHER_CACHE[kind]
+    matcher = _build_gaze_matcher(cfg)
+    if kind in ("auto", "lightglue") and type(matcher).__name__ == "LightGlueMatcher":
+        _GAZE_MATCHER_CACHE[kind] = matcher
+    return matcher
+
+
+def _build_gaze_matcher(cfg: AppConfig):
     kind = cfg.arm.gaze_matcher
     if kind in ("auto", "lightglue"):
         try:

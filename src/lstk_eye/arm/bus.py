@@ -146,6 +146,7 @@ class MockArm(ArmBus):
 
 class FeetechArm(ArmBus):
     def __init__(self, port: str, calibration_path: str, baudrate: int = 1_000_000):
+        self._io_lock = threading.Lock()  # loop thread reads, follower thread writes
         try:
             import scservo_sdk as scs
         except ImportError as e:  # pragma: no cover - import guard
@@ -183,7 +184,6 @@ class FeetechArm(ArmBus):
         return (c.min_deg, c.max_deg)
 
     _RETRIES = 3  # half-duplex bus: a dropped reply now and then is normal
-    _io_lock = threading.Lock()  # loop thread reads, follower thread writes
 
     def read_positions(self) -> dict[str, float]:
         with self._io_lock:
@@ -227,8 +227,9 @@ class FeetechArm(ArmBus):
         raise HardwareError("arm goal write failed")
 
     def set_torque(self, enabled: bool) -> None:
-        for c in self._cal.values():
-            self._ph.write1ByteTxRx(self._port, c.id, _ADDR_TORQUE_ENABLE, 1 if enabled else 0)
+        with self._io_lock:
+            for c in self._cal.values():
+                self._ph.write1ByteTxRx(self._port, c.id, _ADDR_TORQUE_ENABLE, 1 if enabled else 0)
 
     def configure(
         self,
@@ -247,13 +248,14 @@ class FeetechArm(ArmBus):
         controller's steady-state sag under load; measured on this arm the
         tilt joint held 1 deg short of its goal with I=0 and within 0.25 deg
         with I=16, no hunting. Enabled only on the aiming joints."""
-        for name, c in self._cal.items():
-            self._ph.write1ByteTxRx(self._port, c.id, _ADDR_ACCELERATION, acceleration)
-            self._ph.write1ByteTxRx(self._port, c.id, _ADDR_P_COEFFICIENT, p_coefficient)
-            self._ph.write1ByteTxRx(self._port, c.id, _ADDR_D_COEFFICIENT, d_coefficient)
-            self._ph.write1ByteTxRx(
-                self._port, c.id, _ADDR_I_COEFFICIENT, i_coefficient if name in i_joints else 0
-            )
+        with self._io_lock:
+            for name, c in self._cal.items():
+                self._ph.write1ByteTxRx(self._port, c.id, _ADDR_ACCELERATION, acceleration)
+                self._ph.write1ByteTxRx(self._port, c.id, _ADDR_P_COEFFICIENT, p_coefficient)
+                self._ph.write1ByteTxRx(self._port, c.id, _ADDR_D_COEFFICIENT, d_coefficient)
+                self._ph.write1ByteTxRx(
+                    self._port, c.id, _ADDR_I_COEFFICIENT, i_coefficient if name in i_joints else 0
+                )
 
     def health(self) -> dict[str, dict[str, float]]:
         out = {}
@@ -284,13 +286,3 @@ def glide(bus: ArmBus, goal: dict[str, float], seconds: float = 2.0, hz: float =
         bus.write_goals({j: start.get(j, g) + (g - start.get(j, g)) * e for j, g in goal.items()})
         time.sleep(1.0 / hz)
 
-
-def wait_settled(bus: ArmBus, goals: dict[str, float], tol_deg: float = 1.5, timeout_s: float = 3.0) -> bool:
-    """Block until every goal joint is within tol of its goal (or timeout)."""
-    t0 = time.monotonic()
-    while time.monotonic() - t0 < timeout_s:
-        pos = bus.read_positions()
-        if all(abs(pos[j] - g) <= tol_deg for j, g in goals.items()):
-            return True
-        time.sleep(0.05)
-    return False

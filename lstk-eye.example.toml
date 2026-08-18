@@ -12,17 +12,27 @@ host = "0.0.0.0"
 port = 8321
 zeroconf = true          # advertise lstk-eye.local via mDNS for the glasses
 
+[camera]
+# The glasses camera as mounted. Frames are normalized upright at ingestion,
+# so the whole pipeline works in upright coordinates.
+rotation = 0             # degrees CLOCKWISE to rotate incoming frames: 0/90/180/270
+flip_v = false           # sensor mirror flags, applied AFTER rotation
+flip_h = false
+
 [stt]
 backend = "whisper"      # whisper | mlx (Apple-silicon GPU, macOS) | mock
 model = "small"          # faster-whisper size: tiny/base/small/medium; mlx: an HF repo id
 language = ""            # empty = autodetect
+device = "auto"          # faster-whisper only
+compute_type = "int8"    # faster-whisper only
 
 [segmenter]
 backend = "fastsam"      # fastsam | mock
 model = "FastSAM-s.pt"   # auto-downloaded on first use
 device = "cpu"           # cpu | mps | cuda
 max_masks = 25
-min_area = 0.0008
+min_area = 0.0008        # fraction of frame area
+conf = 0.4
 
 [planner]
 # Vision LLM behind planning and pointing. One shared flow, pluggable API:
@@ -33,23 +43,34 @@ min_area = 0.0008
 #   claude-cli - local Claude Code install (experimental) | mock
 backend = "anthropic"
 model = ""               # empty = the backend's default
+# api_key = ""           # empty = the SDK reads its own env var
 # base_url = "http://localhost:11434/v1"   # on-prem OpenAI-compatible server
-effort = "low"           # anthropic only: low | medium | high - latency vs depth
+effort = "low"           # anthropic only: low | medium | high | xhigh | max
+max_tokens = 8000
 max_steps = 7
+timeout_s = 25.0         # must stay below the firmware's 30 s /ask timeout
+
+[display]
+# Usable area of the panel: the optics crop the edges, so all content is laid
+# out inside [pad_x, 127-pad_x] x [pad_y, 63-pad_y]. Tune to the build.
+pad_x = 16
+pad_y = 2
 
 [calibration]
 # Camera->display mapping, measured once at working distance (~60 cm):
 # display center shows camera point (center_x, center_y); the full panel spans
-# (window_w, window_h) of the camera frame.
+# (window_w, window_h) of the camera frame. Written here by the calibration flow.
 center_x = 0.5
 center_y = 0.5
 window_w = 0.40
 window_h = 0.40
 
 [reloc]
-appear_conf = 0.60       # show arrows fast
-disappear_conf = 0.45    # hide lazily (hysteresis)
-miss_hide = 4            # consecutive misses before arrows hide
+appear_conf = 0.70       # show markers fast
+disappear_conf = 0.55    # hide lazily (hysteresis)
+miss_hide = 3            # consecutive misses before markers hide
+ema = 0.65               # anchor smoothing, 1.0 = no smoothing
+scales = [0.85, 1.0, 1.18]   # template match scale pyramid
 
 [storage]
 dir = "runs"
@@ -58,23 +79,132 @@ save_sessions = true     # keep capture/marked/plan per request for debugging
 [arm]
 # Optional robot arm with a camera on it (SO-101 class, Feetech bus servos),
 # steered by visual servoing. Modes "protect me" / "manual mode" need it.
+# Everything below is shown at its default; delete what you do not change.
 backend = "none"         # feetech | mock | none
 port = ""                # servo bus serial port, e.g. /dev/tty.usbmodemXXXX
-calibration_path = ""    # lerobot calibration JSON for the arm
-camera_index = 1         # OpenCV index of the arm camera (0 is usually built-in)
+baudrate = 1000000
+calibration_path = ""    # lerobot calibration JSON (id/range_min/range_max per joint)
+
+# Arm camera. Prefer the name: USB re-plugs reshuffle indices.
+camera_name = ""         # substring of the device name; empty = use camera_index
+camera_index = 1         # 0 is usually the built-in camera
+camera_width = 640
+camera_height = 480
+camera_fps = 30          # a 60-120 fps camera tracks visibly better
+
+# Joints that steer the camera; everything else holds its stance.
 pan_joint = "shoulder_pan"
 tilt_joint = "wrist_flex"
 pan_sign = 1.0           # from `lstk-eye arm probe --wiggle`
 tilt_sign = -1.0
-gain = 0.6               # fraction of the aim error corrected per loop step
-max_step_deg = 8.0
-pan_range_deg = 80.0     # soft cone around the pose the server started with
+hfov_deg = 60.0          # arm camera field of view: turns pixel error into degrees
+vfov_deg = 46.0
+
+# Recorded stances, degrees per joint. Capture them with `lstk-eye arm pose`.
+# Empty = whatever pose the arm had when the server started.
+# [arm.ready_pose]
+# shoulder_pan = 0.0
+# shoulder_lift = -30.0
+# elbow_flex = 60.0
+# wrist_flex = 0.0
+# [arm.sleep_pose]
+# shoulder_pan = 0.0
+# shoulder_lift = -95.0
+# elbow_flex = 95.0
+# wrist_flex = 60.0
+
+# Servo law: absolute goals (measured pose + image error), damped and bounded.
+gain = 0.95              # fraction of the observed error taken per command
+max_step_deg = 40.0      # cap on one command
+deadband_deg = 0.8       # stop hunting on detector jitter
+pan_range_deg = 80.0     # soft cone around the ready stance
 tilt_range_deg = 45.0
-return_home_s = 4.0      # glide back to rest after this long without a target
-detector = "yolo"        # yolo | mock  (yolo11n via ultralytics)
+camera_latency_s = 0.08  # frame exposure -> loop; pairs a frame with the right pose
+
+# Rates. The camera loop decides WHERE to aim; the follower thread streams
+# setpoints to the servos so motion is not quantized to camera frames.
+loop_hz = 30.0
+follow_hz = 100.0        # 0 = follow inside the camera loop (tests/mock)
+
+# Trajectory generator: bounded velocity/acceleration shape every move.
+traj_v_max = 320.0       # deg/s
+traj_a_max = 1200.0      # deg/s^2
+fine_deg = 6.0           # residual below this, once settled, uses the gentle profile
+fine_v_max = 60.0
+fine_a_max = 400.0
+retarget_deg = 1.5       # goal hysteresis: a new measurement must differ by this much
+retarget_moving_deg = 12.0   # higher while the arm swings (noisier frame/pose pairing)
+settle_deg_per_tick = 10.0   # joint speed below which the arm counts as settled
+lead_s = 0.0             # aim ahead by the estimated target motion; 0 = off
+
+# Person-follow: snap-lock with hysteresis. A standing person's box jitter
+# never moves the arm; a step does.
+target_smooth = 0.7      # EMA weight of the newest detection in the aim point
+lock_in = 0.015          # enter: within this fraction of frame center...
+lock_in_frames = 3       # ...for this many consecutive frames
+lock_out_frac_x = 0.25   # exit: drift past this fraction of the target's own box
+lock_out_frac_y = 0.25
+lock_out_min = 0.04
+lock_out_max = 0.20
+
+# Losing the target.
+return_home_s = 2.0      # glide back to the ready center after this long (0 = hold)
+pursue_edge = 0.30       # |x-0.5| beyond this counts as "left through the edge"
+pursue_deg = 20.0        # one step that way before giving up
+
+# Stances and mode changes.
+stance_s = 1.8           # glide duration between ready and sleep
+handover_grace_s = 0.4   # a mode switch hands over in place instead of parking
+record_runs = true       # runs/arm: overlay mp4 + jsonl telemetry per activation
+
+# Servo-side loop (P/D as lerobot uses for the SO-101 follower). The integral
+# term goes to the aiming joints only: it removes the steady-state sag of a P
+# controller under load (measured 1 deg -> 0.25 deg), so the outer loop needs
+# no integrator. Acceleration off: smoothness comes from the trajectory.
+servo_p = 16
+servo_d = 32
+servo_i = 16
+servo_acceleration = 0
+
+# Person detection.
+detector = "yolo"        # yolo | mock
+detector_model = "yolo11n-pose.pt"
+detector_imgsz = 480
+detector_conf = 0.4
+detector_device = "auto" # auto = mps on Apple silicon, else cpu
+detector_min_keypoints = 5   # confident face/torso keypoints needed to count as a person
+
+# Head-aim: registration between the glasses frame and the arm frame.
+gaze_matcher = "auto"    # auto | lightglue (SuperPoint+LightGlue, torch) | sift
+# Where the line of sight lands in the glasses camera depends on target
+# distance: p(d) = p_inf + k/d. Two calibrations pin the line; see
+# docs/CALIBRATION.md. Empty = use the [calibration] center as is.
+gaze_points = []         # [[distance_m, x, y], [distance_m, x, y]]
+gaze_distance_m = 2.5    # distance the current scene is at
+gaze_offset_x = 0.0      # fine boresight trim, fractions of the frame
+gaze_offset_y = 0.0
+
+# Head gyro fast channel (MPU6050 on the glasses, UDP datagrams).
+imu_enabled = true
+imu_port = 8322
+imu_yaw_axis = "z"       # which sensor axis is head yaw; from `lstk-eye arm imu`
+imu_pitch_axis = "y"     # "x" / "-y" / "z" ...: sign included
+imu_gain = 1.0           # head degrees -> arm degrees
+# Vision corrects the gyro-driven aim: a fresh anchor is trusted whole (one
+# clean move), later frames on the same anchor only trim.
+vision_snap_cap_deg = 12.0
+vision_blend = 0.3
+vision_blend_moving = 0.12
+vision_blend_cap_deg = 2.0
+head_turn_dps = 30.0     # above this the head is "turning to something new"
 
 [modes]
-# Voice cues (stem-matched, EN/RU); stop phrases end any mode.
-protect_phrases = ["protect me", "guard me", "защити", "охраняй"]
-headaim_phrases = ["manual mode", "head aim", "follow my head", "ручной режим"]
-stop_phrases = ["stop", "stand down", "стоп", "отбой"]
+# Voice cues, matched by word stem on short utterances (EN/RU, plus the
+# transliterations Whisper produces for English said with a Russian accent).
+# Setting a list REPLACES the built-in default rather than extending it.
+protect_phrases = ["protect me", "protect", "guard me", "guard mode", "защити", "охраняй", "протект ми", "протект"]
+headaim_phrases = ["manual mode", "manual", "head aim", "follow my head", "ручной режим", "за головой", "мануал мод", "мануал"]
+stop_phrases = ["stop", "stand down", "at ease", "release", "стоп", "отбой", "хватит", "вольно"]
+
+[debug]
+allow_text_ask = false   # allow POST /api/v1/ask?text=... to bypass STT (mock forces it on)
