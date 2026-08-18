@@ -211,7 +211,7 @@ def test_protect_status_line_follows_the_arm_camera(rig):
     resp = glasses.preview(_flat_frame())
     assert resp.active
     assert resp.scene is not None, "the status line must refresh on a preview"
-    assert _said(resp.scene, "PROTECT: 1 person")
+    assert _said(resp.scene, "PROTECT: 1 target")
 
     # Nothing changed: no scene churn on the next preview.
     assert glasses.preview(_flat_frame()).scene is None
@@ -357,7 +357,7 @@ def test_arm_status_endpoint(cfg):
         # tracking is covered deterministically in test_arm.py.
         live = client.get("/api/v1/arm/status").json()
         assert live["source"] == "person"
-        assert live["detail"] == "1 person"
+        assert live["detail"] == "1 target"
         assert live["pan"] != 0.0, "the servo moved toward the person"
     finally:
         app.state.runtime.close()

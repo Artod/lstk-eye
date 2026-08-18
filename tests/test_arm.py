@@ -257,7 +257,7 @@ def test_person_source_picks_the_largest_box():
     target = src.target(_frame())
     assert target is not None
     assert (target.x, target.y) == pytest.approx((0.8, 0.4))
-    assert target.label == "person"
+    assert target.label == "target"
     assert len(target.boxes) == 2
     chosen = [b for b in target.boxes if b[4]]
     assert len(chosen) == 1
@@ -311,15 +311,15 @@ def test_person_source_zero_hold_drops_immediately():
 def test_person_source_status_lines():
     det = MockPersonDetector([])
     src = PersonTargetSource(det)
-    assert src.status() == "no one"
+    assert src.status() == "no target"
     src.target(_frame())
-    assert src.status() == "no one"
+    assert src.status() == "no target"
     det.detections = [_person(0.5, 0.5)]
     src.target(_frame())
-    assert src.status() == "1 person"
+    assert src.status() == "1 target"
     det.detections = [_person(0.3, 0.5, track_id=1), _person(0.7, 0.5, track_id=2)]
     src.target(_frame())
-    assert src.status() == "2 people"
+    assert src.status() == "2 targets"
 
 
 # --- GazeTargetSource ------------------------------------------------------
@@ -429,9 +429,9 @@ def test_service_servoes_toward_the_detected_person():
     # The trajectory generator moves the servo setpoint at loop rate, so
     # drive a few ticks with explicit timestamps.
     target = svc.tick(now=100.0)
-    assert target is not None and target.label == "person"
+    assert target is not None and target.label == "target"
     st = svc.status()
-    assert st.tracking and st.source == "person" and st.detail == "1 person"
+    assert st.tracking and st.source == "person" and st.detail == "1 target"
     assert st.pan > 0, "the target is to the right: the desired pan must follow"
     pans = []
     for i in range(1, 12):

@@ -680,23 +680,23 @@ class ArmService:
                 self._health = self._bus.health()
             except Exception:
                 self._health = {}
-        mode = "PROTECT" if (src is not None and src.name == "person") else (
-            "HEAD-AIM" if src is not None else "STANDBY"
+        mode = "protect" if (src is not None and src.name == "person") else (
+            "head-aim" if src is not None else "standby"
         )
-        lines = [f"MODE   {mode}", f"STATUS {status.upper()[:16]}"]
+        lines = [f"mode: {mode}", f"status: {status[:18]}"]
         if target is not None:
-            lines.append(f"TGT    X{target.x:.3f} Y{target.y:.3f}")
-        lines.append(f"AZ/EL  {self._aim.pan:6.1f} {self._aim.tilt:6.1f}")
+            lines.append(f"target: {target.x:.3f} {target.y:.3f}")
+        lines.append(f"az/el: {self._aim.pan:.1f} {self._aim.tilt:.1f}")
         if self._measured is not None:
-            lines.append(f"ENC    {self._measured[0]:6.1f} {self._measured[1]:6.1f}")
+            lines.append(f"enc: {self._measured[0]:.1f} {self._measured[1]:.1f}")
         h = self._health
         if h:
             volts = [v["volt"] for v in h.values()]
             temps = [v["temp_c"] for v in h.values()]
-            lines.append(f"BUS    {min(volts):.1f}V  {max(temps):.0f}C")
+            lines.append(f"bus: {min(volts):.1f}v {max(temps):.0f}c")
         if self._gyro is not None and getattr(src, "uses_head_gyro", False):
-            lines.append(f"IMU    {self._gyro.rate_hz:.0f}Hz  {self._phase().upper()}")
-        lines.append(f"LOOP   {self._fps:.0f}Hz  {self._t_detect:.0f}ms")
+            lines.append(f"imu: {self._gyro.rate_hz:.0f}hz {self._phase()}")
+        lines.append(f"loop: {self._fps:.0f}hz {self._t_detect:.0f}ms")
         return lines
 
     def _refresh_overlay(self, frame: np.ndarray, target: Target | None, status: str) -> None:
@@ -709,7 +709,7 @@ class ArmService:
         overlay = _draw_overlay(
             frame, target, status, stale=stale,
             telemetry=self._telemetry_lines(target, status),
-            accent=(0, 40, 255) if (src is not None and src.name == "person") else (0, 200, 255),
+            accent=(0, 40, 255),
         )
         ok, jpg = cv2.imencode(".jpg", overlay, [cv2.IMWRITE_JPEG_QUALITY, 70])
         if ok:
@@ -759,51 +759,43 @@ def _draw_overlay(
     status: str,
     stale: bool = False,
     telemetry: list[str] | None = None,
-    accent: tuple[int, int, int] = (0, 60, 255),
+    accent: tuple[int, int, int] = (0, 40, 255),
 ) -> np.ndarray:
     out = frame.copy()
     h, w = out.shape[:2]
     cx, cy = w // 2, h // 2
-    # Frame furniture: thin corner brackets in the accent color.
-    L = 22
-    for (px, py, sx, sy) in ((6, 6, 1, 1), (w - 7, 6, -1, 1), (6, h - 7, 1, -1), (w - 7, h - 7, -1, -1)):
-        cv2.line(out, (px, py), (px + sx * L, py), accent, 2)
-        cv2.line(out, (px, py), (px, py + sy * L), accent, 2)
+    thin = cv2.LINE_AA
+    # Aim reticle: where the gun points.
+    cv2.circle(out, (cx, cy), 14, accent, 1, thin)
+    cv2.line(out, (cx - 22, cy), (cx - 8, cy), accent, 1, thin)
+    cv2.line(out, (cx + 8, cy), (cx + 22, cy), accent, 1, thin)
+    cv2.line(out, (cx, cy - 22), (cx, cy - 8), accent, 1, thin)
+    cv2.line(out, (cx, cy + 8), (cx, cy + 22), accent, 1, thin)
     if telemetry:
-        # Top-right telemetry block, monospace-ish, on a translucent dark
-        # panel with an accent border - the terminal look.
-        font, fs, lh = cv2.FONT_HERSHEY_SIMPLEX, 0.45, 17
-        tw = max(cv2.getTextSize(t, font, fs, 1)[0][0] for t in telemetry) + 16
-        th = lh * len(telemetry) + 12
-        x0, y0 = w - tw - 12, 12
-        panel = out[y0 : y0 + th, x0 : x0 + tw]
-        cv2.addWeighted(panel, 0.35, np.zeros_like(panel), 0.65, 0, panel)
-        cv2.rectangle(out, (x0, y0), (x0 + tw, y0 + th), accent, 1)
+        # Plain readout, top-left, thin: name: value per line, no panel.
+        font, fs, lh = cv2.FONT_HERSHEY_SIMPLEX, 0.42, 15
         for i, line in enumerate(telemetry):
-            cv2.putText(out, line, (x0 + 8, y0 + 14 + i * lh), font, fs, accent, 1, cv2.LINE_AA)
-    # Center reticle: the point the arm keeps on the target.
-    cv2.circle(out, (cx, cy), 14, accent, 1)
-    cv2.line(out, (cx - 22, cy), (cx - 8, cy), accent, 1)
-    cv2.line(out, (cx + 8, cy), (cx + 22, cy), accent, 1)
-    cv2.line(out, (cx, cy - 22), (cx, cy - 8), accent, 1)
-    cv2.line(out, (cx, cy + 8), (cx, cy + 22), accent, 1)
+            cv2.putText(out, line, (10, 20 + i * lh), font, fs, accent, 1, thin)
     if target is not None:
         for (bx, by, bw, bh, chosen) in target.boxes:
-            color = accent if chosen else (120, 120, 120)
-            cv2.rectangle(
-                out, (int(bx * w), int(by * h)), (int((bx + bw) * w), int((by + bh) * h)), color, 2
-            )
-        tx, ty = int(target.x * w), int(target.y * h)
-        if stale:
-            # The tracked point predates the last head turn: it marks the
-            # PREVIOUS gaze target, not where the wearer looks now. Shown
-            # small and unlabeled so the demo view does not read it as a
-            # miss; the new anchor replaces it within a registration.
-            cv2.circle(out, (tx, ty), 6, (140, 140, 140), 1)
-        else:
-            cv2.drawMarker(out, (tx, ty), accent, cv2.MARKER_CROSS, 24, 2)
-            cv2.line(out, (cx, cy), (tx, ty), accent, 1)
-            if target.label:
-                cv2.putText(out, target.label.upper(), (tx + 12, ty - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, accent, 2)
-    cv2.putText(out, status.upper(), (12, h - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.6, accent, 2)
+            color = accent if chosen else (110, 110, 110)
+            x0, y0 = int(bx * w), int(by * h)
+            x1, y1 = int((bx + bw) * w), int((by + bh) * h)
+            arm = max(8, min(x1 - x0, y1 - y0) // 5)
+            # Game-style corner brackets instead of a full box.
+            for (px, py, sx, sy) in ((x0, y0, 1, 1), (x1, y0, -1, 1), (x0, y1, 1, -1), (x1, y1, -1, -1)):
+                cv2.line(out, (px, py), (px + sx * arm, py), color, 1, thin)
+                cv2.line(out, (px, py), (px, py + sy * arm), color, 1, thin)
+            if chosen and target.label:
+                cv2.putText(out, target.label, (x0, max(12, y0 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1, thin)
+        if not target.boxes:
+            # Point target (gaze): small marker + label, no box.
+            tx, ty = int(target.x * w), int(target.y * h)
+            if stale:
+                cv2.circle(out, (tx, ty), 6, (110, 110, 110), 1, thin)
+            else:
+                cv2.drawMarker(out, (tx, ty), accent, cv2.MARKER_CROSS, 18, 1, thin)
+                if target.label:
+                    cv2.putText(out, target.label, (tx + 10, ty - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.5, accent, 1, thin)
+    cv2.putText(out, status, (10, h - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.45, accent, 1, thin)
     return out

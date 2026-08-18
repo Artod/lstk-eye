@@ -113,7 +113,7 @@ class PersonTargetSource(TargetSource):
             cx, cy = a * cx + (1 - a) * self._ema[0], a * cy + (1 - a) * self._ema[1]
         self._ema = (cx, cy)
         boxes = tuple((d.x, d.y, d.w, d.h, d is chosen) for d in dets)
-        self._last = Target(x=cx, y=cy, label="person", boxes=boxes, size=(chosen.w, chosen.h))
+        self._last = Target(x=cx, y=cy, label="target", boxes=boxes, size=(chosen.w, chosen.h))
         self._last_seen = now
         return self._last
 
@@ -123,8 +123,8 @@ class PersonTargetSource(TargetSource):
             # so instead of flickering "no one" five times a second.
             if self._last is not None and time.monotonic() - self._last_seen < self._hold_s:
                 return "holding"
-            return "no one"
-        return "1 person" if self.count == 1 else f"{self.count} people"
+            return "no target"
+        return "1 target" if self.count == 1 else f"{self.count} targets"
 
 
 class GazeTargetSource(TargetSource):
