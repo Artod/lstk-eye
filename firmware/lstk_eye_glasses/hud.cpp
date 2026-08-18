@@ -421,13 +421,14 @@ bool hud_apply_response(const String& body, bool* active_out, int* count_out) {
   if (!scene.isNull()) {
     const uint32_t seq = scene["seq"] | 0;
     if (seq != scene_seq) {
-      // A gyrobar element carries the axis mapping; entering the mode
-      // (element appears) zeroes the on-device orientation.
-      const bool had_bar = gyrobar.on;
+      // A gyrobar element carries the axis mapping; "zero": true (sent by
+      // the server on the mode's first scene) makes the current head
+      // attitude the bar center. Only server scenes reach this point, so
+      // local re-renders never re-zero.
       for (JsonObject el : scene["els"].as<JsonArray>()) {
         if (strcmp(el["t"] | "", "gyrobar") == 0) {
           imu_config_axes(el["yaw"] | "-z", el["pitch"] | "-y");
-          if (!had_bar) imu_zero();
+          if (el["zero"] | false) imu_zero();
         }
       }
       // render_scene's frame_start zeroes scene_seq; record the new seq after

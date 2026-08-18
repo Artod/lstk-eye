@@ -47,6 +47,7 @@ class HeadAimMode(Mode):
         self._last_line = ""
         self._r = self._R_MAX
         self._last_key = ""
+        self._zero_bar = False
 
     # Reticle (Predator, 1987): three laser ticks on a triangle around the
     # gaze point that breathe with the machine's state - wide while slewing,
@@ -85,6 +86,7 @@ class HeadAimMode(Mode):
             GyroBarEl(
                 x0=x0, y0=y0, x1=x1, y1=y1,
                 yaw=arm_cfg.imu_yaw_axis, pitch=arm_cfg.imu_pitch_axis,
+                zero=self._zero_bar,
             ),
         ]
         # Always present (no flicker): the residual while converging, "--"
@@ -105,10 +107,13 @@ class HeadAimMode(Mode):
             arm_cfg.gaze_points, arm_cfg.gaze_distance_m, (cal.center_x, cal.center_y)
         )
         gaze = (gx + arm_cfg.gaze_offset_x, gy + arm_cfg.gaze_offset_y)
+        self._zero_bar = True  # first scene centers the head bars
         self._source = GazeTargetSource(create_gaze_matcher(self.ctx.cfg), gaze)
         self.ctx.arm.set_source(self._source)
         self._last_line = "waiting eye"
-        return self._scene(self._last_line)
+        scene = self._scene(self._last_line)
+        self._zero_bar = False
+        return scene
 
     def on_preview(self, jpeg: bytes) -> DisplayScene | None:
         if self._source is None:

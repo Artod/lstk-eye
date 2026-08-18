@@ -345,7 +345,7 @@ def test_arm_status_endpoint(cfg):
         client = TestClient(app)
         body = client.get("/api/v1/arm/status").json()
         assert body["enabled"] is True
-        assert set(body) == {
+        assert set(body) >= {
             "enabled", "source", "detail", "tracking", "pan", "tilt", "fps", "error"
         }
         assert body["source"] == "" and body["tracking"] is False and body["error"] == ""

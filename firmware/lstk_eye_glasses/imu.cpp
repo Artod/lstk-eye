@@ -28,8 +28,6 @@ float yaw_sign = -1.0f, pitch_sign = -1.0f;
 float bias[3] = {0, 0, 0};
 int bias_n = 0;
 float head_yaw = 0.0f, head_pitch = 0.0f;
-float acc_ref = 0.0f, acc_sign = 1.0f, gyro_pitch_int = 0.0f;
-bool acc_ref_set = false;
 
 int axis_index(const char* a, float* sign) {
   *sign = (a[0] == '-') ? -1.0f : 1.0f;
@@ -132,30 +130,17 @@ void imu_poll(const String& server_ip) {
       if (still) {
         for (int i = 0; i < 3; ++i) bias[i] += 0.02f * (g[i] - bias[i]);
       }
-      // Accel tilt about the pitch axis: gravity split between the two other
-      // axes. Angle relative to the reference captured at imu_zero().
-      const int i1 = (pitch_idx + 1) % 3, i2 = (pitch_idx + 2) % 3;
-      const float acc_ang = atan2f(a[i1], a[i2]) * RAD_TO_DEG;
-      if (!acc_ref_set) {
-        acc_ref = acc_ang;
-        acc_ref_set = true;
-      }
-      float acc_rel = acc_ang - acc_ref;
-      while (acc_rel > 180) acc_rel -= 360;
-      while (acc_rel < -180) acc_rel += 360;
-      const float gyro_pitch_rate = pitch_sign * (g[pitch_idx] - bias[pitch_idx]);
-      gyro_pitch_int += gyro_pitch_rate * dt;
-      // Sign of the accel angle vs the gyro: agree once motion is large enough.
-      if (fabsf(gyro_pitch_int) > 6.0f && fabsf(acc_rel) > 4.0f) {
-        acc_sign = (gyro_pitch_int * acc_rel > 0) ? 1.0f : -1.0f;
-      }
-      head_pitch = 0.96f * (head_pitch + gyro_pitch_rate * dt) + 0.04f * (acc_sign * acc_rel);
+      // Pitch and yaw: gyro integrals relative to imu_zero() (the head
+      // attitude when the mode started). Very slow recentering while still
+      // keeps drift from parking the ticks; a held posture stays visible.
+      head_pitch += pitch_sign * (g[pitch_idx] - bias[pitch_idx]) * dt;
       head_yaw += yaw_sign * (g[yaw_idx] - bias[yaw_idx]) * dt;
       if (still) {
-        head_yaw *= 0.985f;       // ~1.5 s to forget an offset while still
-        gyro_pitch_int *= 0.985f;
+        head_yaw *= 0.998f;    // ~5 s time constant
+        head_pitch *= 0.998f;
       }
       head_yaw = constrain(head_yaw, -90.0f, 90.0f);
+      head_pitch = constrain(head_pitch, -90.0f, 90.0f);
     }
   }
   // Text datagram: trivially parseable, ~60 bytes at 100 Hz = 6 KB/s.
@@ -174,9 +159,7 @@ void imu_config_axes(const char* yaw_axis, const char* pitch_axis) {
 
 void imu_zero() {
   head_yaw = 0.0f;
-  head_pitch = 0.0f;
-  gyro_pitch_int = 0.0f;
-  acc_ref_set = false;  // the current head attitude becomes "level"
+  head_pitch = 0.0f;  // the current head attitude becomes the bar center
 }
 
 float imu_yaw_deg() { return head_yaw; }

@@ -68,6 +68,7 @@ class HeadGyro:
         self.samples = 0
         self.rate_hz = 0.0
         self.last_gyro = (0.0, 0.0, 0.0)
+        self.last_accel = (0.0, 0.0, 0.0)
         self._stop = threading.Event()
         self._sock: socket.socket | None = None
         self._thread: threading.Thread | None = None
@@ -118,6 +119,7 @@ class HeadGyro:
         with self._lock:
             self.samples += 1
             self.last_gyro = s.gyro
+            self.last_accel = s.accel
             self._last_rx = now
             dt = 0.0
             if self._last_t_ms is not None:

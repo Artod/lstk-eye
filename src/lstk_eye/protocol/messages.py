@@ -95,6 +95,9 @@ class GyroBarEl(BaseModel):
     pitch: str = "-y"
     span_yaw: float = 20.0
     span_pitch: float = 15.0
+    # True on the mode's first scene: the head attitude at that moment
+    # becomes the bar center.
+    zero: bool = False
 
 
 class TriEl(BaseModel):

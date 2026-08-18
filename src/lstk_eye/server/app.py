@@ -131,10 +131,14 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
         if runtime.arm is None:
             return {"enabled": False}
         st = runtime.arm.status()
+        g = runtime.arm.gyro
         return {
             "enabled": True, "source": st.source, "detail": st.detail,
             "tracking": st.tracking, "pan": round(st.pan, 2), "tilt": round(st.tilt, 2),
             "fps": round(st.fps, 1), "error": st.error,
+            "gyro_hz": round(g.rate_hz) if g is not None else None,
+            "accel": [round(v, 3) for v in g.last_accel] if g is not None else None,
+            "gyro": [round(v, 2) for v in g.last_gyro] if g is not None else None,
         }
 
     @app.get("/api/v1/arm/frame.jpg")
