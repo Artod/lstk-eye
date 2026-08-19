@@ -17,9 +17,8 @@ An AI that can finally *point at things* while it talks — that is the whole id
 
 ## Demo
 
-[![Through-the-HUD view: tracking brackets and label locked onto a tulip by voice prompt](docs/media/demo-thumb.jpg)](https://vimeo.com/1215056055)
+![Through-the-HUD view: tracking brackets and label locked onto a tulip by voice prompt](docs/media/demo-thumb.jpg)
 
-- [Find and track by voice (Vimeo, 43 s)](https://vimeo.com/1215056055)
 - [Robot arm modes: head-aim and person-follow (Vimeo, 44 s)](https://vimeo.com/1219361194)
 
 > Status: working prototype — the demos are the real device. Early development;
