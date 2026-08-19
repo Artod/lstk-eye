@@ -30,40 +30,49 @@ An AI that can finally *point at things* while it talks — that is the whole id
 ```
  glasses (ESP32-S3)                       laptop (Python server)
 ┌─────────────────────┐   JPEG + WAV    ┌──────────────────────────────┐
-│ camera ── button ── │ ──── HTTP ────▶ │ Whisper STT                  │
-│ mic                 │                 │ SAM segmentation             │
-│                     │                 │ Set-of-Marks overlay         │
-│ 128x64 OLED ◀────── │ ◀─── scenes ─── │ vision LLM → plan / point   │
-│ (beamsplitter HUD)  │   (JSON draw    │ calibration → display coords │
-└─────────────────────┘    primitives)  │ relocalization (~5 fps)      │
+│ camera ── button ── │ ──── HTTP ────▶ │ speech-to-text (Whisper)     │
+│ mic ── gyro         │  + gyro (UDP)   │ vision LLM (any provider)    │
+│                     │                 │ tracking / registration      │
+│ 128x64 OLED ◀────── │ ◀─── scenes ─── │ modes = plugins              │
+│ (beamsplitter HUD)  │   (JSON draw    │ camera↔display calibration   │
+└─────────────────────┘    primitives)  │ optional: robot arm loop     │
                                         └──────────────────────────────┘
 ```
 
-The glasses are a dumb terminal: camera in, pixels out, zero intelligence onboard.
-The server owns all state and thinking:
+**The glasses are a thin client.** Firmware does capture (photo, voice, preview
+stream, gyro), button gestures, and drawing of a handful of primitives (text, markers,
+chevrons, reticles) that the server sends as tiny JSON scenes. Zero intelligence
+onboard, so the device never needs a reflash when the software gets smarter.
 
-1. **Capture** — single click buffers a photo; long press records voice; on release
-   everything flies to the server as one request.
-2. **Segment** — SAM-style segmentation finds every object region; the server overlays
-   numbered marks on the photo (*Set-of-Marks*).
-3. **Plan or point** — a vision LLM (Anthropic, Gemini, or any OpenAI-compatible
-   server) gets the photo + transcribed question. Instructions come back as a
-   structured plan that references objects **only by mark number** (no raw coordinates
-   → no coordinate hallucination). "Find the X" questions take the direct-pointing
-   path instead: the model returns the target's center and box and may ask for zoom
-   crops of small details — a pin on a board resolves as precisely as a chair.
-4. **Anchor** — targets map through a one-time camera↔display calibration and render as
-   markers + text on the OLED.
-5. **Relocalize** — while a session is active the glasses stream small preview frames;
-   the server re-finds the current target (edge-verified template matching) so markers
-   follow the object at ~5 Hz with a short tween on the device. Look away and markers
-   hide; look back and they return within a frame or two. Targets outside the display
-   window get edge chevrons ("further right →").
+**The server owns all state and thinking**, and every stage is an interface with at
+least two implementations (a real one and a mock): speech-to-text, the vision LLM,
+segmentation, tracking, the arm's target sources. `--profile mock` runs the whole
+system with no models, no keys and no hardware; a device simulator plays the glasses.
 
-Latency honesty: speech-to-text 0.3–0.5 s (Whisper large-v3-turbo on Apple-silicon
-GPU), pointing 1–2 s with a Flash-class model, 3–6 s with a large one. Slide advance is
-instant (steps are precomputed). Marker refresh is ~5 Hz by the physics of the WiFi
-round trip; text rendering never degrades.
+**What the glasses *do* is a mode.** A mode is a plugin: it is entered by a voice cue,
+takes over the HUD (and the arm, if it needs one), receives previews/photos/speech
+while active, and ends on a stop phrase or a double click. Adding a behavior is one
+class registered by name — no session or firmware changes. Modes shipped today:
+
+- **Point and explain** — a photo is segmented (SAM-style), numbered marks are drawn
+  on it (*Set-of-Marks*), and the vision LLM answers with a step plan that references
+  objects **only by mark number** (no raw coordinates → no coordinate hallucination).
+  Steps render as arrows on the real objects; double-click advances.
+- **Find and track** — the vision LLM returns the target's center directly and asks
+  for zoom crops of small details (a pin on a board resolves as precisely as a chair);
+  the marker then follows the object at ~5 Hz through edge-verified template matching
+  on the preview stream. Look away and it hides; targets outside the display window get
+  edge chevrons.
+- **Head-aim** *(robot arm)* — the arm points where you look: the glasses' gyro gives
+  the instant response, SuperPoint + LightGlue registration between the glasses' frame
+  and the arm camera anchors the aim to the exact spot.
+- **Person-follow** *(robot arm)* — the arm keeps a person centered in its camera:
+  pose-gated detection, lock-on that survives dropouts, edge pursuit.
+
+Latency, honestly: speech-to-text 0.3–0.5 s (Whisper large-v3-turbo on Apple-silicon
+GPU); pointing 1–2 s with a Flash-class model, 3–6 s with a large one; marker refresh
+~5 Hz by the physics of the WiFi round trip; head-aim reacts to a head turn within
+~100 ms via the gyro. Text rendering on the device is instant and never degrades.
 
 ## Hardware
 
@@ -133,16 +142,8 @@ uv run lstk-eye doctor
 
 ## Robot arm (optional)
 
-A small robot arm carrying its own camera becomes a **hands-free pointer** for the
-glasses: voice-switched *modes* take over the HUD and the arm.
-
-- **"protect me"** (person-follow) — the arm keeps a person centered in its camera:
-  pose-gated YOLO detection (a coat on a hook is not a person), lock-on that survives
-  detector dropouts and passers-by, edge pursuit when the person leaves the frame.
-- **"manual mode"** (head-aim) — the arm points where you look. The glasses' gyro gives
-  the instant response; computer vision (SuperPoint + LightGlue matching between the
-  glasses' frame and the arm camera) anchors the aim point and removes drift. The HUD
-  shows a reticle that breathes with the machine's state.
+The two arm modes above (head-aim, person-follow) need a small robot arm carrying its
+own camera; the glasses hand it their point of attention. Setup, in order:
 
 **Hardware:** an SO-101-class arm on Feetech STS3215 bus servos, a USB camera bolted to
 the arm (many webcams cap at 30 fps; a 60–120 fps one tracks visibly better), and — for
